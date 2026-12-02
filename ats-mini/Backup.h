@@ -14,7 +14,9 @@
 // bands (frequency / mode / step / bandwidth / SSB calibration), VFO slots,
 // Wi-Fi credentials and the web login, plus all 99 memory channels.
 //
-String backupBuild();
+// R221：导出文本全部在 PSRAM 组装（原来 String 渐增 96KB 碎遍内部堆）。
+// 缓冲由固件保留到下次导出，调用方不要 free。
+bool backupBuildTo(char **buf, size_t *len);
 
 //
 // Called from the web task once an upload has been stored at BACKUP_TMP_PATH.

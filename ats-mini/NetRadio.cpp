@@ -4,7 +4,9 @@
 // 每次打开本源码先读实施规划.md 的规则清单 + 待确认清单 + 交接页。
 // 硬规则：①一次只改一条，先登记 R 号再动手；②默认只编/只发 16M，
 // 8M 不复制桌面、不复制归档；③默认增量编译，clean 才全量；
-// ④桌面旧固件用 rm -f 永久删除，不进回收站；⑤已否决方案不得重做。
+// ④桌面旧固件用 rm -f 永久删除，不进回收站；⑤已否决方案不得重做；
+// ⑥编译归档/复制桌面后不自动上传 GitHub Release，只有阿龙明确说"上传"
+//   才传最新能用的一版（实施规划规则 30）。
 // ============================================================
 
 #include "Common.h"
@@ -462,6 +464,15 @@ static uint32_t netRadioRetryLeftMs(uint32_t deadline)
   const uint32_t now = millis();
   return((int32_t)(deadline - now) > 0 ? deadline - now : 0u);
 }
+// R-20261202：AAC/HE-AAC 坏流保护。onAudioInfo() 在音频任务里统计「连续解码
+// 错误」，到阈值只置原子标志；真正的停播放到主任务 netRadioTick() 里做
+// （audio 对象归播放器任务所有，回调里不能动）。坏流若一直喂给解码器，
+// faad2 解不动仍反复吐错，实测会走到 esp_system_abort 直接 panic 重启。
+// 正常出过一个采样就把计数清零，健康流不会误伤。
+static std::atomic<uint32_t> aacBadRun{0};
+static std::atomic<bool> aacBadRequest{false};
+#define AAC_BAD_LIMIT 24   // 连续 24 条解码错误（几秒内）判定为坏流
+
 // R191j：网络电视音频专用标志。电视的视频流和音频流共用同一条 Wi-Fi，
 // 音频失败若走通用「重启 Wi-Fi」重连链（netRequestConnect 拆 STA），会把
 // 视频 WiFiClient 正在读的 socket 一起拆掉；音频任务与视频收流并发操作
@@ -1006,10 +1017,11 @@ static void buildGroupIndex()
   if(stationCount <= 0) return;
 
   const size_t bytes = (size_t)stationCount;
+  // R219（阿龙长期规矩：能放 PSRAM 的就放 PSRAM）：索引表只许 PSRAM，
+  // 不再回退内部堆——回退会切碎片内部堆，TLS 拿不到 16KB 连续块，播放卡顿断流。
+  // PSRAM 放不下就放弃索引（分组菜单为空），绝不吃内部堆。
   stationGroup = (int16_t *)ps_malloc(bytes * sizeof(int16_t));
-  if(!stationGroup) stationGroup = (int16_t *)malloc(bytes * sizeof(int16_t));
   groupItems = (uint16_t *)ps_malloc(bytes * sizeof(uint16_t));
-  if(!groupItems) groupItems = (uint16_t *)malloc(bytes * sizeof(uint16_t));
   if(!stationGroup || !groupItems)
   {
     free(stationGroup);
@@ -1102,9 +1114,11 @@ static bool loadPlaylist()
   int want = 0;
   while(file.available() && want < NETRADIO_MAX_STATIONS)
   {
-    String line = file.readStringUntil('\n');
-    char buffer[NETRADIO_NAME_LEN + NETRADIO_URL_LEN];
-    strlcpy(buffer, line.c_str(), sizeof(buffer));
+    // R221：行直接读进栈缓冲，不再 String 中转——122 台两遍扫描几百次
+    // 瞬态内部堆分配会碎堆。
+    char buffer[NETRADIO_NAME_LEN + NETRADIO_URL_LEN + 2];
+    int ln = file.readBytesUntil('\n', buffer, sizeof(buffer) - 1);
+    buffer[ln] = 0;
     trim(buffer);
     char *name = nullptr, *url = nullptr;
     if(parseStationLine(buffer, &name, &url)) want++;
@@ -1112,12 +1126,14 @@ static bool loadPlaylist()
 
   if(want > 0)
   {
+    // R219（阿龙长期规矩：能放 PSRAM 的就放 PSRAM）：台表数组只许 PSRAM，
+    // 不再回退内部堆；PSRAM 放不下就加载失败并留日志，绝不占用内部堆。
     stations = (NetStation *)ps_malloc((size_t)want * sizeof(NetStation));
-    if(!stations)
-      stations = (NetStation *)malloc((size_t)want * sizeof(NetStation));
     if(!stations)
     {
       file.close();
+      sysLog("net", "台表 PSRAM 分配失败 %u 台 x%uB，拒绝放内部堆",
+             (unsigned)want, (unsigned)sizeof(NetStation));
       return(false);
     }
   }
@@ -1126,9 +1142,10 @@ static bool loadPlaylist()
   char curGroup[NETRADIO_GROUP_LEN] = "";
   while(file.available() && stationCount < want)
   {
-    String line = file.readStringUntil('\n');
-    char buffer[NETRADIO_NAME_LEN + NETRADIO_URL_LEN];
-    strlcpy(buffer, line.c_str(), sizeof(buffer));
+    // R221：同第一遍，行直读栈缓冲，不再 String 中转。
+    char buffer[NETRADIO_NAME_LEN + NETRADIO_URL_LEN + 2];
+    int ln = file.readBytesUntil('\n', buffer, sizeof(buffer) - 1);
+    buffer[ln] = 0;
     trim(buffer);
 
     // Format: [组名] before a run of stations, then name,url.
@@ -1208,6 +1225,17 @@ static void onAudioInfo(Audio::msg_t m)
     }
     clean[out] = '\0';
     if(clean[0]) sysLog("aud", "%s", clean);
+
+    // R-20261202：坏流保护计数。只认 AAC 解码器明确报的「码流不合法」类
+    // 错误，HE-AAC 的 "not yet implemented" 提示不算（那类会出声）。
+    // 音频任务里只累计 + 置标志，停播交给主任务，避免跨任务动 audio。
+    if(strstr(clean, "Bitstream value not allowed") ||
+       strstr(clean, "Array index out of range") ||
+       strstr(clean, "Invalid number of channels"))
+    {
+      const uint32_t n = aacBadRun.fetch_add(1) + 1;
+      if(n >= AAC_BAD_LIMIT) aacBadRequest.store(true);
+    }
   }
 }
 
@@ -1305,6 +1333,8 @@ static void netRadioTask(void *)
       lastError = 0;
       curOwner = NETRADIO_OWNER_NONE;
       fileFailRun = 0;
+      aacBadRun.store(0);
+      aacBadRequest.store(false);
     }
 
     int play = playRequest.exchange(-1);
@@ -1566,6 +1596,9 @@ static void netRadioTask(void *)
       fileActive = false;
       fileHadAudio = false;
       seekRequest = -1;
+      // R-20261202：每首/每站重新起播，坏流计数从头算。
+      aacBadRun.store(0);
+      aacBadRequest.store(false);
       Serial.printf("[netradio] connecting file \"%s\"\n", label);
 
       // R152: WebDAV 取流同样要带 Zotero UA（数据胶囊一类服务端按客户端
@@ -1646,6 +1679,25 @@ static void netRadioTask(void *)
         if(seekPos && !audio.setAudioFilePosition(seekPos))
           Serial.printf("[netradio] resume seek %lu failed, start at 0\n",
                         (unsigned long)seekPos);
+        // R216：播客/在线音源起播预缓冲——先攒够约 30 秒音频（64kbps≈240KB/s
+        // 的消耗速度，取 192KB 折中）再出声；CDN 快时 1~2 秒就够，慢源 8 秒
+        // 上限放行不干等。这样起播后缓冲里有一段跑道，短暂断流不再立刻卡声。
+        // WebDAV（NETRADIO_OWNER_SHARE）不缓冲：小文件，等缓冲会吞开头几秒。
+        if(freq == 2 && curOwner != NETRADIO_OWNER_SHARE && !stopRequest)
+        {
+          const size_t preNeed = 192U * 1024U;
+          const uint32_t preDeadline = millis() + 8000;
+          statusShow(fileLabel[0] ? fileLabel : "播客", "缓冲中", 9000);
+          while(audio.isRunning() && audio.inBufferFilled() < preNeed &&
+                (int32_t)(preDeadline - millis()) > 0 && !stopRequest)
+          {
+            audio.loop();
+            vTaskDelay(5);
+          }
+          sysLog("dbg", "R216 预缓冲 fill=%uKB %lums",
+                 (unsigned)(audio.inBufferFilled() / 1024),
+                 (unsigned long)(millis() - fileReqAt));
+        }
         audio.setMute(false);
         Serial.println("[netradio] playing file");
         // R146：真的开声了——之前那次「连接失败」已经不再成立，
@@ -1727,6 +1779,29 @@ static void netRadioTask(void *)
       seekRequest = -1;                // the file is gone: drop a stale request
 
     if(i2sReady) audio.loop();
+
+    // R-20261202：坏流保护落地。音频任务累计 AAC 解码错误到阈值后只置标志，
+    // 这里在主任务里真正停播：坏流不再继续喂解码器，避免走到 abort/panic。
+    // 播客/电台是用户挑的源，停下并报明确原因；自动跳过的队列照旧续下一首。
+    if(aacBadRequest.exchange(false) && fileActive &&
+       playerState == NETRADIO_PLAYING)
+    {
+      sysLog("net", "AAC 坏流连续 %u 次解码错误，自动停播：%s",
+             (unsigned)AAC_BAD_LIMIT, fileLabel[0] ? fileLabel : "?");
+      if(audio.isRunning()) audio.stopSong();
+      audio.setMute(true);
+      playerState = NETRADIO_IDLE;
+      fileActive = false;
+      seekRequest = -1;
+      aacBadRun.store(0);
+      if(curReportFail || !ownerAutoSkips(curOwner))
+        recordFileFail("无法解码（音频流损坏，已自动停止以防重启）");
+      else
+      {
+        skipNotice(fileLabel);
+        requestFileAdvance(curOwner);
+      }
+    }
 
     // 断流看护：已经在出声的电台/文件，播放时钟 15 秒不前进就当作流断了，
     // 原地重连（文件先记下已播字节，重连后用 setAudioFilePosition 发 Range
@@ -1868,6 +1943,8 @@ static void netRadioTask(void *)
       if(!fileHadAudio)
         sysLog("net", "首声 %lums", (unsigned long)(millis() - fileReqAt));
       fileHadAudio = true;
+      // 正常出声：这次解码错误 streak 结束，清零坏流计数。
+      if(aacBadRun.load()) aacBadRun.store(0);
     }
 
     // 非渐进 M4A（moov 在文件尾部）：库是支持的——它会额外发两次 HTTPS 请求
@@ -2009,18 +2086,54 @@ static void netRadioTask(void *)
         }
         else  // 30s：最后一道，仍无音频才判失败（能进到这里说明一直没出声）
         {
-          if(audio.isRunning()) audio.stopSong();
-          audio.setMute(true);
-          playerState = NETRADIO_IDLE;
-          fileActive = false;
-          seekRequest = -1;
-          sysLog("net", "HE-AAC 30s 无音频，提前判失败");
-          if(curReportFail || !ownerAutoSkips(curOwner))
-            recordFileFail("无法解码（HE-AAC，SBR/PS 不支持）");
-          else
+          // R217（2026-12-02）：30s 无音频 ≠ 编解码不支持。b290 实测（丑娘娘-1）
+          // 30 秒只收到 ~17KB 就连接沉默（CDN/网关瞬断），而 ASC/SBR 其实都解析
+          // 成功了。这里先原地轻量重连一次（不重启 Wi-Fi），换一条新 TCP/TLS
+          // 常能救活；重连成功后 HE-AAC 等待阶梯重新计时。重连也救不活才判失败。
+          bool heaacRetried = false;
+          if(playReconLeft > 0 && freq == 2 &&
+             curOwner != NETRADIO_OWNER_SHARE && !stopRequest)
           {
-            skipNotice(fileLabel);
-            requestFileAdvance(curOwner);
+            playReconLeft--;
+            heaacRetried = true;
+            sysLog("net", "HE-AAC 30s 无音频 -> 原地重连（余 %d 次）",
+                   (int)playReconLeft);
+            const uint32_t rpos = audio.getAudioFilePosition();
+            audio.setMute(true);
+            if(audio.isRunning()) audio.stopSong();
+            appliedVolume = -1;
+            playerState = NETRADIO_CONNECTING;
+            bool ok = audio.connecttohost(playUrl,
+                                          playUser[0] ? playUser : nullptr,
+                                          playPwd[0] ? playPwd : nullptr);
+            ok = ok && audio.isRunning();
+            if(ok && !stopRequest)
+            {
+              if(rpos) audio.setAudioFilePosition(rpos);
+              audio.setMute(false);
+              playerState = NETRADIO_PLAYING;
+              playWatchPos = 0;
+              playWatchAt = millis();
+              fileStartedAt = millis();  // 等待阶梯重新计时
+              heaacStep = -1;            // 阶梯档位复位，否则重连后不再报档
+              failClearSerial++;         // R146：收掉可能已弹出的失败页
+            }
+          }
+          if(!heaacRetried || playerState != NETRADIO_PLAYING)
+          {
+            if(audio.isRunning()) audio.stopSong();
+            audio.setMute(true);
+            playerState = NETRADIO_IDLE;
+            fileActive = false;
+            seekRequest = -1;
+            sysLog("net", "HE-AAC 30s 无音频，判失败");
+            if(curReportFail || !ownerAutoSkips(curOwner))
+              recordFileFail("30s 无音频（原地重连仍无数据）");
+            else
+            {
+              skipNotice(fileLabel);
+              requestFileAdvance(curOwner);
+            }
           }
         }
       }
@@ -2067,6 +2180,46 @@ static void netRadioTask(void *)
       // rejected. Judged by the latch: the library zeroes its clock at EOF.
       const bool noAudio = !fileHadAudio;
       sysLog("eof", "播完 noAudio%d owner%d", (int)noAudio, curOwner);
+      // R218（2026-12-02）：没出过声就断的播客/在线音源，先原地轻量重连再判死。
+      // b293 实测新死法：TLS 握手成功、请求已发出，但服务器响应头 9 秒不回
+      // 一个字节（库 readHeader timeout 自杀），走到这条 noAudio 路径——
+      // R217 挂在 HE-AAC 30s 判失败分支，够不着这里。换一条新 TCP/TLS
+      // 常能救活（瞬断）；救活则不当作播完处理，续播点也保留。
+      bool noAudioRetried = false;
+      if(noAudio && freq == 2 && curOwner != NETRADIO_OWNER_SHARE &&
+         playReconLeft > 0 && !stopRequest)
+      {
+        playReconLeft--;
+        noAudioRetried = true;
+        sysLog("net", "noAudio 无声失败 -> 原地重连（余 %d 次）",
+               (int)playReconLeft);
+        const uint32_t rpos = audio.getAudioFilePosition();
+        if(audio.isRunning()) audio.stopSong();
+        appliedVolume = -1;
+        playerState = NETRADIO_CONNECTING;
+        bool ok = audio.connecttohost(playUrl,
+                                      playUser[0] ? playUser : nullptr,
+                                      playPwd[0] ? playPwd : nullptr);
+        ok = ok && audio.isRunning();
+        if(ok && !stopRequest)
+        {
+          if(rpos) audio.setAudioFilePosition(rpos);
+          audio.setMute(false);
+          playerState = NETRADIO_PLAYING;
+          playWatchPos = 0;
+          playWatchAt = millis();
+          fileStartedAt = millis();  // 等待阶梯重新计时
+          heaacStep = -1;
+          failClearSerial++;         // R146：收掉可能已弹出的失败页
+        }
+        else
+        {
+          noAudioRetried = false;    // 重连没成，照常走失败报告
+          if(audio.isRunning()) audio.stopSong();
+        }
+      }
+      if(!noAudioRetried)
+      {
       // The item is over: drop its resume point so it starts from the top the
       // next time it is picked.
       if(resumeCurHash)
@@ -2111,6 +2264,7 @@ static void netRadioTask(void *)
         trackEndOwner = curOwner;
         trackEndFail = false;
         trackEnded = true;
+      }
       }
     }
 
@@ -2214,10 +2368,93 @@ static void playReserveRelease()
   playReserve = nullptr;
 }
 
+// R214（2026-12-02 21:15）：内部堆碎片自愈。长时间跑网络功能后内部堆只碎不还
+// （2026-12-02 晚实测：开机 83/43KB → 几轮播放失败+浏览播客后 27/13KB），播放
+// 被「内存不足」挡掉，继续恶化会把主循环饿死、看门狗复位（当晚实录两次）。
+// 空闲时分级自救：先回收空闲浏览任务，5 秒后还不行连目录列表一起还；若持续
+// 10 分钟仍凑不出 16KB 连续块（连播客的 TLS 都落不下），记日志后优雅重启——
+// 重启发生在空闲时，只相当于重新开机，好过「点播放被拒→看门狗咬人」。
+// R216（2026-12-02）：①堆趋势日志不再只限空闲，播放中也每 2 分钟记一行——
+// 实测播放中堆会持续碎化（47/30KB→30/13KB），没有趋势数据就看不到渗漏速度；
+// ②播放中加「轻度」巡检：最大块掉下 16KB 时限频 15 秒回收浏览任务
+// （netShareTrimMemory(true) 只还浏览/探测，不碰播放资源），给 TLS 挤出
+// 连续块，缓解越播越卡→TLS 变慢→断流的死亡螺旋。深回收/重启仍只在空闲做。
+static uint32_t heapLowSince = 0;    // 非零 = 内部堆最大块掉下 16KB 的时刻
+static bool heapDeepTrimmed = false; // 第二级回收（连目录列表）是否已做过
+static uint32_t heapTrendAt = 0;     // 上次堆趋势日志时刻
+static uint32_t heapBusyTrimAt = 0;  // 播放中轻度回收的上次时刻（限频）
+
+static void heapSelfHeal()
+{
+  const uint32_t now = millis();
+  if((uint32_t)(now - heapTrendAt) > 120000)
+  {
+    heapTrendAt = now;
+    sysLog("net", "堆趋势 堆%u/%uKB psram%uKB",
+           (unsigned)(ESP.getFreeHeap() / 1024),
+           (unsigned)(ESP.getMaxAllocHeap() / 1024),
+           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) / 1024));
+  }
+
+  const bool idle = netRadioState() == NETRADIO_IDLE &&
+                    !fileRequest.load() && playRequest.load() < 0;
+  if(!idle)
+  {
+    // R216：播放/连接/排队期间不干预深回收（计时清零），只做轻量巡检。
+    heapLowSince = 0;
+    heapDeepTrimmed = false;
+    if(playerState == NETRADIO_PLAYING &&
+       ESP.getMaxAllocHeap() < 16U * 1024U &&
+       (uint32_t)(now - heapBusyTrimAt) > 15000)
+    {
+      heapBusyTrimAt = now;
+      sysLog("net", "播放中堆紧张 堆%u/%uKB 回收浏览任务(轻度)",
+             (unsigned)(ESP.getFreeHeap() / 1024),
+             (unsigned)(ESP.getMaxAllocHeap() / 1024));
+      netShareTrimMemory(true);
+    }
+    return;
+  }
+
+  const uint32_t need = 16U * 1024U;   // 与播放门槛一致（TLS 单次最大分配）
+  if(ESP.getMaxAllocHeap() >= need)    // 够用：清零计时，什么都不做
+  {
+    heapLowSince = 0;
+    heapDeepTrimmed = false;
+    return;
+  }
+
+  if(!heapLowSince)                    // 刚掉下 16KB：第一级回收（保目录列表）
+  {
+    heapLowSince = now;
+    sysLog("net", "堆紧张 堆%u/%uKB 先回收浏览任务",
+           (unsigned)(ESP.getFreeHeap() / 1024),
+           (unsigned)(ESP.getMaxAllocHeap() / 1024));
+    netShareTrimMemory(true);
+    return;
+  }
+  if(!heapDeepTrimmed && (uint32_t)(now - heapLowSince) >= 5000)
+  {
+    heapDeepTrimmed = true;            // 5 秒还没恢复：连目录列表一起还
+    netShareTrimMemory(false);
+    return;
+  }
+  if((uint32_t)(now - heapLowSince) >= 600000)  // 10 分钟仍凑不出 16KB
+  {
+    sysLog("net", "堆碎片10分钟未恢复 堆%u/%uKB 自动重启自愈",
+           (unsigned)(ESP.getFreeHeap() / 1024),
+           (unsigned)(ESP.getMaxAllocHeap() / 1024));
+    delay(300);                        // 给环形日志/串口留落盘时间
+    ESP.restart();
+  }
+}
+
 void netRadioTick()
 {
   // 空闲时预占连续块，播放时释放（见 playReserveRelease 的说明）。
   playReserveHold();
+  // R214：空闲时巡检内部堆碎片，分级回收，10 分钟救不回来就优雅重启。
+  heapSelfHeal();
 
   // 发射功率也是两边分开的：只在网络播放界面用最高档，切回收音机就恢复
   // 原来的 17 dBm（WiFi 事件可能重置功率，所以每 2 s 复核一次）。

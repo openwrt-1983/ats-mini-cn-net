@@ -631,8 +631,14 @@ static void webBackupDownload(AsyncWebServerRequest *request)
 {
   if(!webIsAuthenticated(request)) return request->requestAuthentication();
 
-  const String body = backupBuild();
-  AsyncWebServerResponse *response = request->beginResponse(200, "text/plain; charset=utf-8", body);
+  // R221：导出缓冲在 PSRAM 组装，响应直接引用，内部堆零占用。
+  char *body = nullptr;
+  size_t bodyLen = 0;
+  if(!backupBuildTo(&body, &bodyLen) || !body)
+    return request->send(503, "text/plain", "无法生成配置文件。");
+
+  AsyncWebServerResponse *response = request->beginResponse(
+    200, "text/plain; charset=utf-8", (const uint8_t *)body, bodyLen);
   if(!response) return request->send(503, "text/plain", "无法生成配置文件。");
 
   // Suffix with the tail of the MAC so backups from two receivers on the same
@@ -1744,7 +1750,7 @@ static void webSetNetRadio(AsyncWebServerRequest *request)
   {
     String tabs = request->getParam("qtfmtabs", true)->value();
     tabs.trim();
-    if(tabs.length() > 0 && !qtfmSetTableText(tabs))
+    if(tabs.length() > 0 && !qtfmSetTableText(tabs.c_str()))
       return request->send(400, "text/plain; charset=utf-8",
         "蜻蜓FM 电台列表没有保存：每行要写成 [组名]（分组行）+ 台名,URL，"
         "URL 必须是 http://lhttp.qingting.fm/live/<id>/64k.mp3；最多 16 组、1400 台。");

@@ -465,6 +465,7 @@ class Audio {
     uint8_t        m_M4A_asc[32] = {0};            // esds AudioSpecificConfig, SBR/PS included
     uint8_t        m_M4A_ascLen = 0;
     uint16_t       m_M4A_sampleRate = 0;           // set in read_M4A_Header
+    uint32_t       m4aHdrStallSince = 0;           // R215：非渐进 m4a 头部「ASC 已知但 stsz 未到」的停摆起始时刻，0=未停摆
     int16_t        m_validSamples = 0;             //
     int16_t        m_curSample = 0;                //
     uint16_t       m_dataMode = 0;                 // Statemaschine

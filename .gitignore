@@ -48,3 +48,24 @@ captures/
 *.bak-old-format
 /tools/.stream/
 /ats-mini_*.bin
+
+# R219-R221 session backups (keep on the bench machine only)
+.r*-bak-*/
+*.bak-pre-*
+
+# Local diagnostics / release staging (zips go to GitHub Releases, not git)
+backup-now.txt
+board-now.*
+release-pkg/
+*.log
+!docs/**/*.log
+
+# Bench debugging captures in tools/ (kept locally only)
+tools/snap-*.txt
+tools/log-*.txt
+tools/log-*.log
+tools/r2*.txt
+tools/r2*.bin
+tools/*.m4a
+tools/shot-*.bmp
+tools/shot-*.png

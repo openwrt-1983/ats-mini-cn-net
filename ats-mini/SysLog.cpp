@@ -59,7 +59,7 @@ static void ensureLog()
   if(logBuf) return;
   logBuf = (char *)heap_caps_malloc(SYSLOG_SLOTS * SYSLOG_LEN,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if(!logBuf) logBuf = (char *)malloc(SYSLOG_SLOTS * SYSLOG_LEN);
+  // R220（阿龙长期规矩）：日志环只许 PSRAM，删掉内部堆回退。
   if(!logBuf) { logAllocFail = true; return; }
 
   const bool valid = (rtcLog.magic == SYSLOG_MAGIC) &&

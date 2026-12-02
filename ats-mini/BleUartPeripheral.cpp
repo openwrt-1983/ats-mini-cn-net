@@ -1,5 +1,6 @@
 #include "BleUartPeripheral.h"
 #include <host/ble_hs.h>
+#include <esp_heap_caps.h>   // R220：通知缓冲改 PSRAM
 
 namespace
 {
@@ -383,7 +384,9 @@ size_t BleUartPeripheral::printf(const char* format, ...)
   }
   else if (requiredSize > 0)
   {
-    char* buffer = (char*)malloc(requiredSize + 1);
+    // R220（阿龙长期规矩）：临时通知缓冲也走 PSRAM，NimBLE 发送时同步拷贝，
+    // PSRAM 安全；内部堆一点不沾。
+    char* buffer = (char*)heap_caps_malloc(requiredSize + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (buffer)
     {
       va_start(args, format);

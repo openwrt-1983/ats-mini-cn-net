@@ -42,7 +42,8 @@ bool qtfmStreamOnAir();          // 当前播放的是蜻蜓FM（桌面行变绿
 // 网页「蜻蜓FM」分类（与网络收音机的 /netradio.txt 各自独立）：
 // 新格式 "[组名]" + "台名,URL"；旧格式 "组名|台名|content_id"（兼容）。
 // 最多 16 组 / 1400 台，# 开头是注释。
-String qtfmTableText();                    // 当前电台列表 -> 文本
-bool   qtfmSetTableText(const String &t);  // 校验 + 写 /qtfm.txt + 重新载入
+String qtfmTableText();                    // 当前电台列表 -> 文本（兼容包装）
+bool   qtfmTableTextTo(char **buf, size_t *len);  // R221：PSRAM 组装，缓冲保留到下次调用
+bool   qtfmSetTableText(const char *t);  // 校验 + 写 /qtfm.txt + 重新载入（R221：PSRAM/零堆分配解析）
 
 #endif // QTFM_H

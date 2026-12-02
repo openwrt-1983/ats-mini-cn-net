@@ -2,7 +2,8 @@
 #
 # 修改前必读 —— ats-mini/实施规划.md（实时台账）规则清单 + 待确认清单。
 # 硬规则：默认只编/只发 16M，8M 不复制桌面、不复制归档；默认增量编译，
-# clean 才全量；桌面旧固件用 rm -f 永久删除，不进回收站。
+# clean 才全量；桌面旧固件用 rm -f 永久删除，不进回收站；编译归档后
+# 不自动上传 GitHub Release，只有阿龙明确说“上传”才传（规则 30）。
 #
 # Build ats-mini-cn against the bundled SI4732 driver fork, in two variants:
 #   out/8M/  - for 8 MB flash boards   (partitions_8M.csv,  app slots 3.625 MB)

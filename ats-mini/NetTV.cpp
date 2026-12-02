@@ -476,67 +476,92 @@ static void buildTvGroups()
 //   四段（现行/推荐）:    "分组|频道名|视频URL|音频URL"（音频留空，末尾 | 保留）
 //   两段（旧格式兼容读）: "[分组]" 行 + "频道名,视频URL[,音频URL]"
 // 单连接 /av 模式下音频留空即可。不写文件；仅填充 channels[]/分组。
+// R221（阿龙长期规矩：能放 PSRAM 的就放 PSRAM + 解析不许碎内部堆）：
+// 频道表几百行，旧实现 String s(text) 整体复制 + 每行 6 个 substring，
+// 开机一次就是上千次瞬态内部堆分配把堆打成筛子。改为指针扫描 + 栈缓冲，
+// 全程零堆分配。
+static void tvTrim(char *s)
+{
+  size_t lead = 0;
+  while(s[lead] == ' ' || s[lead] == '\t' || s[lead] == '\r') lead++;
+  if(lead) memmove(s, s + lead, strlen(s + lead) + 1);
+  size_t len = strlen(s);
+  while(len && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r'))
+    s[--len] = 0;
+}
+
 static int parseChannelList(const char *text)
 {
   TvChannel *tmp = nullptr;
   int n = 0;
   if(!text) return 0;
-  String s(text);
-  int start = 0;
-  String curGroup;                            // 新格式的当前 [分组]
-  while(start <= s.length())
+  char curGroup[24] = "";                     // 新格式的当前 [分组]
+  char line[512];
+  const char *pp = text;
+  while(*pp && n < 200)
   {
-    int nl = s.indexOf('\n', start);
-    if(nl < 0) nl = s.length();
-    String line = s.substring(start, nl);
-    line.trim();
-    start = nl + 1;
-    if(!line.length() || line.startsWith("#")) continue;
+    const char *nl = strchr(pp, '\n');
+    size_t llen = nl ? (size_t)(nl - pp) : strlen(pp);
+    if(llen >= sizeof(line)) llen = sizeof(line) - 1;
+    memcpy(line, pp, llen); line[llen] = 0;
+    pp = nl ? nl + 1 : pp + llen;
+    tvTrim(line);
+    if(!line[0] || line[0] == '#') continue;
 
     // 新格式分组行: [央视]
-    if(line.startsWith("[") && line.endsWith("]"))
+    const size_t raw = strlen(line);
+    if(line[0] == '[' && line[raw - 1] == ']')
     {
-      curGroup = line.substring(1, line.length() - 1);
-      curGroup.trim();
+      line[raw - 1] = 0;
+      char *g = line + 1;
+      tvTrim(g);
+      strlcpy(curGroup, g, sizeof(curGroup));
       continue;
     }
 
-    String grp, nm, vu, au;
-    if(line.indexOf('|') >= 0)
+    char grp[32] = "", nm[64] = "", vu[200] = "", au[200] = "";
+    if(strchr(line, '|'))
     {
       // 四段现行格式: 分组|频道名|视频URL|音频URL（音频可空）
-      int p1 = line.indexOf('|'), p2 = line.indexOf('|', p1 + 1),
-          p3 = line.indexOf('|', p2 < 0 ? 0 : p2 + 1);
-      if(p1 < 1 || p2 < 0) continue;
-      grp = line.substring(0, p1); grp.trim();
-      nm  = line.substring(p1 + 1, p2); nm.trim();
-      vu  = p3 < 0 ? line.substring(p2 + 1) : line.substring(p2 + 1, p3); vu.trim();
-      // 漏写末尾 | 时按音频空处理，不让整行被丢掉；回显仍补回第四段。
-      au  = p3 < 0 ? String("") : line.substring(p3 + 1); au.trim();
+      char *p1 = strchr(line, '|'), *p2 = strchr(p1 + 1, '|'),
+           *p3 = p2 ? strchr(p2 + 1, '|') : nullptr;
+      if(p1 <= line || !p2) continue;
+      *p1 = 0;
+      if(p3) *p3 = 0;
+      *p2 = 0;
+      strlcpy(grp, line, sizeof(grp)); tvTrim(grp);
+      strlcpy(nm, p1 + 1, sizeof(nm)); tvTrim(nm);
+      strlcpy(vu, p2 + 1, sizeof(vu)); tvTrim(vu);
+      strlcpy(au, p3 ? p3 + 1 : "", sizeof(au)); tvTrim(au);
     }
     else
     {
       // 旧的两段格式（兼容读取）: 频道名,视频URL[,音频URL]
-      int c1 = line.indexOf(',');
-      if(c1 < 1) continue;
-      int c2 = line.indexOf(',', c1 + 1);
-      nm = line.substring(0, c1); nm.trim();
-      vu = line.substring(c1 + 1, c2 < 0 ? line.length() : c2); vu.trim();
-      au = c2 < 0 ? String("") : line.substring(c2 + 1); au.trim();
-      grp = curGroup.length() ? curGroup : String("央视");
+      char *c1 = strchr(line, ',');
+      if(c1 <= line || !c1) continue;
+      char *c2 = strchr(c1 + 1, ',');
+      *c1 = 0;
+      if(c2) *c2 = 0;
+      strlcpy(nm, line, sizeof(nm)); tvTrim(nm);
+      strlcpy(vu, c1 + 1, sizeof(vu)); tvTrim(vu);
+      strlcpy(au, c2 ? c2 + 1 : "", sizeof(au)); tvTrim(au);
+      strlcpy(grp, curGroup[0] ? curGroup : "央视", sizeof(grp));
     }
-    if(!grp.length() || !nm.length()) continue;
+    if(!grp[0] || !nm[0]) continue;
     // R191w: 视频 URL 接受 http:// 或 https://（自适应）；其它协议丢弃。
-    if(!vu.startsWith("http://") && !vu.startsWith("https://")) continue;
-    if(au.length() && !au.startsWith("http://") && !au.startsWith("https://")) au = ""; // 音频非法则当空
-    TvChannel *more = (TvChannel*)realloc(tmp, (n + 1) * sizeof(TvChannel));
+    if(strncmp(vu, "http://", 7) && strncmp(vu, "https://", 8)) continue;
+    if(au[0] && strncmp(au, "http://", 7) && strncmp(au, "https://", 8)) au[0] = 0; // 音频非法则当空
+    // R220（阿龙长期规矩：能放 PSRAM 的就放 PSRAM）：频道表走 PSRAM realloc，
+    // 几百个频道 ~100KB+ 不再占内部堆；heap_caps_realloc 支持 PSRAM 区内扩容。
+    TvChannel *more = (TvChannel*)heap_caps_realloc(tmp, (n + 1) * sizeof(TvChannel),
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if(!more) break;
     tmp = more;
     memset(&tmp[n], 0, sizeof(TvChannel));
-    strlcpy(tmp[n].group, grp.c_str(), sizeof(tmp[n].group));
-    strlcpy(tmp[n].name,  nm.c_str(),  sizeof(tmp[n].name));
-    strlcpy(tmp[n].video, vu.c_str(),  sizeof(tmp[n].video));
-    strlcpy(tmp[n].audio, au.c_str(),  sizeof(tmp[n].audio));
+    strlcpy(tmp[n].group, grp, sizeof(tmp[n].group));
+    strlcpy(tmp[n].name,  nm,  sizeof(tmp[n].name));
+    strlcpy(tmp[n].video, vu,  sizeof(tmp[n].video));
+    strlcpy(tmp[n].audio, au,  sizeof(tmp[n].audio));
     n++;
     if(n >= 200) break;                       // 上限，防内存/列表失控
   }
@@ -552,32 +577,42 @@ void loadConfig()
   if(!LittleFS.exists(NETTV_CFG_PATH)) return;
   File f = LittleFS.open(NETTV_CFG_PATH, "r");
   if(!f) return;
-  String body = f.readString();
+  // R221：整文件读进 PSRAM（163 台 ~30KB），不再 String body 一次性打进内部堆。
+  const size_t sz = f.size();
+  char *body = (char *)ps_malloc(sz + 2);
+  if(!body) { f.close(); return; }
+  const size_t rd = f.read((uint8_t *)body, sz);
+  body[rd] = 0;
   f.close();
 
   // 频道列表文本：四段格式含 "|"；旧两段格式含 "[分组]" / "名称,URL"。
   // 只要不是明确的 video,/audio, 两行配置，就按列表解析。
-  if(body.indexOf('|') >= 0 || body.indexOf('[') >= 0 ||
-     (body.indexOf("http") >= 0 && body.indexOf(',') >= 0))
+  if(strchr(body, '|') || strchr(body, '[') ||
+     (strstr(body, "http") && strchr(body, ',')))
   {
-    parseChannelList(body.c_str());
+    parseChannelList(body);
+    free(body);
     return;
   }
   // 旧格式: video,<url> / audio,<url> 两行 -> 保留为单一默认频道。
-  int start = 0;
-  while(start <= body.length())
+  const char *pp = body;
+  while(pp && *pp)
   {
-    int nl = body.indexOf('\n', start);
-    if(nl < 0) nl = body.length();
-    String line = body.substring(start, nl);
-    line.trim();
-    start = nl + 1;
-    int comma = line.indexOf(',');
-    if(comma < 0) continue;
-    String key = line.substring(0, comma), val = line.substring(comma + 1);
-    if(key == "video") strlcpy(videoUrl, val.c_str(), sizeof(videoUrl));
-    else if(key == "audio") strlcpy(audioUrl, val.c_str(), sizeof(audioUrl));
+    const char *nl = strchr(pp, '\n');
+    size_t llen = nl ? (size_t)(nl - pp) : strlen(pp);
+    char lbuf[256];
+    if(llen >= sizeof(lbuf)) llen = sizeof(lbuf) - 1;
+    memcpy(lbuf, pp, llen); lbuf[llen] = 0;
+    pp = nl ? nl + 1 : nullptr;
+    char *comma = strchr(lbuf, ',');
+    if(!comma) continue;
+    *comma = 0;
+    char *key = lbuf, *val = comma + 1;
+    tvTrim(key); tvTrim(val);
+    if(!strcmp(key, "video")) strlcpy(videoUrl, val, sizeof(videoUrl));
+    else if(!strcmp(key, "audio")) strlcpy(audioUrl, val, sizeof(audioUrl));
   }
+  free(body);
 }
 
 } // namespace

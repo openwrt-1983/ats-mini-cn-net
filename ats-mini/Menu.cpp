@@ -4,7 +4,9 @@
 // 每次打开本源码先读实施规划.md 的规则清单 + 待确认清单 + 交接页。
 // 硬规则：①一次只改一条，先登记 R 号再动手；②默认只编/只发 16M，
 // 8M 不复制桌面、不复制归档；③默认增量编译，clean 才全量；
-// ④桌面旧固件用 rm -f 永久删除，不进回收站；⑤已否决方案不得重做。
+// ④桌面旧固件用 rm -f 永久删除，不进回收站；⑤已否决方案不得重做；
+// ⑥编译归档/复制桌面后不自动上传 GitHub Release，只有阿龙明确说"上传"
+//   才传最新能用的一版（实施规划规则 30）。
 // ============================================================
 
 #include "math.h"
@@ -276,7 +278,8 @@ static const char *const radioMenuNames[] =
 //   6 Samba       7 WebDAV   file browsers
 //   8 Subsonic    歌单 -> 曲目 -> 播放
 //   9 网络电视    R191: 全屏 MJPEG 电视画面（tools/iptv-stream.sh 推流）
-//  10 提示        使用说明（和长按菜单里的说明同一张表）
+//  10 全球通      R210: 占位菜单（点击弹「全球通 敬请期待」）
+//  11 提示        使用说明（和长按菜单里的说明同一张表）
 //
 // 用户 2026-11-25 定：最近播放排第一行，打开网络播放先看到的就是它。
 #define NETPLAY_RECENT_ROW  0
@@ -290,7 +293,8 @@ static const char *const radioMenuNames[] =
 #define NETPLAY_DAV_ROW     7
 #define NETPLAY_SUB_ROW     8
 #define NETPLAY_TV_ROW      9   // R191: 网络电视（MJPEG 全屏画面）
-#define NETPLAY_HINT_ROW    10
+#define NETPLAY_GLOBAL_ROW  10  // R210: 全球通（占位菜单）
+#define NETPLAY_HINT_ROW    11  // R210: 提示顺延一行
 
 static const char *const netPlayExtras[] =
 {
@@ -447,25 +451,45 @@ static int qtfmLevel = 0;
 static int qtfmCursor = 0;
 static int qtfmGroup = 0;
 
-// Episode rows of one page: 上一页, the episodes, 下一页. Both page rows stay
-// on screen and wrap around, the same way the file browser pages.
+// R-20261202: 播客章节正序/倒序切换。节目页从上往下依次是：
+//   第 0 行 = 上一页（继续往上转翻到上一页最后一集）
+//   第 1 行 = 排序按钮（仿蜻蜓FM「下载电台列表」整行文字按钮），点一下换序
+//   第 2 行起 = 章节，最后一行 = 下一页
+// 上一页必须在按钮前面：这样从第一条章节往上转，先到按钮、再到上一页，
+// 按钮永远够得着（R207 修正：原先按钮在第 0 行、上一页在第 1 行，
+// 从第一条往上转会被翻页逻辑直接跳过按钮，永远选不中）。
+// 默认进入时光标落在按钮下方第一条章节，不停在按钮上。
+// R208：排序状态按订阅独立保存——按钮只改当前订阅的章节顺序，
+// 不影响其他订阅。数组索引是订阅序号（PODCAST_MAX_FEEDS 来自 Podcast.h），
+// 静态数组默认全 0 = 全部订阅初始都是章节正序。
+static bool podcastDesc[PODCAST_MAX_FEEDS];
+static bool podcastIsDesc()
+{
+  const int f = podcastFeedIndex();
+  return (f >= 0 && f < PODCAST_MAX_FEEDS) ? podcastDesc[f] : false;
+}
+
+// Episode rows of one page: 上一页, 排序按钮, the episodes, 下一页.
+// Both page rows stay on screen and wrap around, the same way the file browser pages.
 static int podcastEpisodeRowCount()
 {
   const int total = podcastCount();
   if(total <= 0) return(0);
   int n = total - podcastPage * PODCAST_PAGE_SIZE;
   if(n > PODCAST_PAGE_SIZE) n = PODCAST_PAGE_SIZE;
-  return(n > 0 ? n : 0) + 2;
+  return(n > 0 ? n : 0) + 3;
 }
 
-// 0 = episode (index in *item), 1 = 上一页, 2 = 下一页.
+// 1 = 上一页, 3 = 排序按钮, 0 = episode (index in *item), 2 = 下一页.
 static int podcastEpisodeRowKind(int row, int *item)
 {
-  const int n = podcastEpisodeRowCount() - 2;
+  const int n = podcastEpisodeRowCount() - 3;
   if(row <= 0) { if(item) *item = -1; return(1); }
-  if(row - 1 < n)
+  if(row == 1) { if(item) *item = -1; return(3); }
+  if(row - 2 < n)
   {
-    if(item) *item = podcastPage * PODCAST_PAGE_SIZE + row - 1;
+    const int pos = podcastPage * PODCAST_PAGE_SIZE + (row - 2);
+    if(item) *item = podcastIsDesc() ? (podcastCount() - 1 - pos) : pos;
     return(0);
   }
   if(item) *item = -1;
@@ -480,13 +504,13 @@ static void podcastGotoPage(int page)
   if(pages <= 0)
   {
     podcastPage = 0;
-    podcastCursor = 0;
+    podcastCursor = 2;
     return;
   }
   if(page < 0) page = pages - 1;
   if(page >= pages) page = 0;
   podcastPage = page;
-  podcastCursor = 1;
+  podcastCursor = 2;
 }
 
 //
@@ -4077,15 +4101,17 @@ static void podcastOpenLoaded()
   deskHintUntil = 0;
   podcastLevel = 1;
   podcastPage = 0;
-  podcastCursor = 1;
+  // R-20261202：默认落在按钮下方第一个章节（row 2），不停在排序按钮上。
+  podcastCursor = 2;
   // If this subscription is the one on air, open its page and put the
   // cursor on the episode that is playing instead of episode 1.
   const int playing = podcastPlaying();
   if(netRadioFileOwner() == NETRADIO_OWNER_PODCAST && playing >= 0 &&
      playing < podcastCount() && podcastPlayingFeed() == podcastFeedIndex())
   {
-    podcastPage = playing / PODCAST_PAGE_SIZE;
-    podcastCursor = playing % PODCAST_PAGE_SIZE + 1;
+    const int pos = podcastIsDesc() ? (podcastCount() - 1 - playing) : playing;
+    podcastPage = pos / PODCAST_PAGE_SIZE;
+    podcastCursor = pos % PODCAST_PAGE_SIZE + 2;
   }
 }
 
@@ -4104,7 +4130,7 @@ bool netPlayPodcastTick()
     {
       deskHintUntil = 0;
       podcastPage = 0;
-      podcastCursor = 1;
+      podcastCursor = 2;       // R-20261202：落在排序按钮下方第一个章节
     }
     return(true);
   }
@@ -4662,7 +4688,7 @@ static void clickNetPlay(bool shortPress)
       {
         deskHintUntil = 0;
         podcastPage = 0;
-        podcastCursor = 1;
+        podcastCursor = 2;     // R-20261202：落在排序按钮下方第一个章节
       }
       return;
     }
@@ -4672,6 +4698,18 @@ static void clickNetPlay(bool shortPress)
     if(podcastCursor >= rows && rows > 0) podcastCursor = rows - 1;
     int item = -1;
     const int kind = podcastEpisodeRowKind(podcastCursor, &item);
+    if(kind == 3)
+    {
+      // R208：只翻转当前订阅的顺序，其他订阅保持各自的设置。
+      {
+        const int f = podcastFeedIndex();
+        if(f >= 0 && f < PODCAST_MAX_FEEDS) podcastDesc[f] = !podcastDesc[f];
+      }
+      podcastPage = 0;
+      podcastCursor = 2;
+      setDeskHint(podcastIsDesc() ? "章节 倒叙" : "章节 正序", 1800);
+      return;
+    }
     if(kind == 1)
     {
       podcastGotoPage(podcastPage - 1);
@@ -4844,6 +4882,13 @@ static void clickNetPlay(bool shortPress)
     podcastUi = false; shareUi = false; subsonicUi = false; stationUi = false;
     tvLevel = 0;
     tvGroup = 0;
+    return;
+  }
+
+  // R210: 全球通占位——只弹提示，不打开任何源、不动其它行。
+  if(netPlayDeskIdx == NETPLAY_GLOBAL_ROW)
+  {
+    setDeskHint("全球通 敬请期待", 4000);
     return;
   }
 
@@ -5811,6 +5856,15 @@ static void drawNetPlayPane()
     return;
   }
 
+  // R210: 全球通占位预览——右侧只显示说明，不碰任何源列表。
+  if(netPlayDeskIdx == NETPLAY_GLOBAL_ROW)
+  {
+    drawNetPane("全球通");
+    paneText("全球通 敬请期待", rows[0], NET_HINT);
+    paneText("功能开发中", rows[1], NET_HINT);
+    return;
+  }
+
   const int extra = netPlayExtraIndex(netPlayDeskIdx);
   drawNetPane(extra >= 0 ? netPlayExtras[extra] : "网络播放");
   paneText("该功能暂未实现", rows[0], NET_HINT);
@@ -6648,6 +6702,7 @@ void drawNetPlayDesktop()
     else if(idx == NETPLAY_DAV_ROW) label = "WebDAV";
     else if(idx == NETPLAY_SUB_ROW) label = "Subsonic";
     else if(idx == NETPLAY_TV_ROW) label = "网络电视";
+    else if(idx == NETPLAY_GLOBAL_ROW) label = "全球通";
     else if(idx == NETPLAY_RECENT_ROW) label = "最近播放";
     else if(idx == NETPLAY_HINT_ROW) label = "提示";
     else
@@ -8466,7 +8521,12 @@ static void drawPodcastPane()
     int item = -1;
     const int kind = podcastEpisodeRowKind(row, &item);
     char label[PODCAST_TITLE_LEN + 32];
-    if(kind == 1)
+    if(kind == 3)
+      // R-20261202：排序按钮，文字就是当前顺序，点一下翻转（蜻蜓FM下载列表风格）。
+      strlcpy(label, podcastIsDesc() ? "章节 倒叙（点击换序）"
+                                     : "章节 正序（点击换序）",
+              sizeof(label));
+    else if(kind == 1)
       strlcpy(label, podcastPage > 0 ? "上一页（继续旋转）"
                                      : "上一页（转到最后）",
               sizeof(label));
@@ -8475,7 +8535,11 @@ static void drawPodcastPane()
                                              : "下一页（转到最前）",
               sizeof(label));
     else
-      snprintf(label, sizeof(label), "%d. %s", item + 1, podcastTitle(item));
+    {
+      // 序号跟随排序显示：倒叙时第一集出现在列表末尾，编号也要跟着翻转。
+      const int shown = podcastIsDesc() ? (total - item) : (item + 1);
+      snprintf(label, sizeof(label), "%d. %s", shown, podcastTitle(item));
+    }
 
     // The episode on air is green with the same play / pause marker as the
     // station list; it follows the queue when the next episode starts.

@@ -38,8 +38,7 @@ static bool ensureFeeds()
 {
   if(feeds) return(true);
   feeds = (PodFeed *)ps_malloc(sizeof(PodFeed) * PODCAST_MAX_FEEDS);
-  if(!feeds) feeds = (PodFeed *)malloc(sizeof(PodFeed) * PODCAST_MAX_FEEDS);
-  return(feeds != nullptr);
+  return(feeds != nullptr);   // R220：PSRAM 放不下就失败，绝不占用内部堆
 }
 static int feedCount = 0;
 static int feedIdx = -1;
@@ -65,9 +64,9 @@ static bool ensureItems()
 {
   if(items) return(true);
   // 200 entries * ~460 B: keep them in PSRAM so the internal heap stays free
-  // for WiFi and the audio path; fall back to internal RAM on boards without.
+  // for WiFi and the audio path. R220（阿龙长期规矩）：删掉内部堆回退，
+  // PSRAM 放不下宁可加载失败，绝不切碎片内部堆。
   items = (PodItem *)ps_malloc(sizeof(PodItem) * PODCAST_MAX_ITEMS);
-  if(!items) items = (PodItem *)malloc(sizeof(PodItem) * PODCAST_MAX_ITEMS);
   return(items != nullptr);
 }
 
@@ -122,18 +121,22 @@ static void loadFeeds()
   File f = LittleFS.open(PODCAST_FEEDS_PATH, "r");
   if(f)
   {
+    // R221：行直读栈缓冲 + 指针切分，不再 String 中转碎内部堆。
+    char lbuf[300];
     while(f.available() && feedCount < PODCAST_MAX_FEEDS)
     {
-      String line = f.readStringUntil('\n');
-      line.trim();
-      if(!line.length() || line[0] == '#') continue;
-      const int comma = line.indexOf(',');
-      String name = (comma > 0) ? line.substring(0, comma) : String("播客");
-      String url  = (comma > 0) ? line.substring(comma + 1) : line;
-      name.trim();
-      url.trim();
-      if(name.length() && url.startsWith("http"))
-        addFeed(name.c_str(), url.c_str());
+      int ln = f.readBytesUntil('\n', lbuf, sizeof(lbuf) - 1);
+      lbuf[ln] = 0;
+      char *s = lbuf;
+      while(*s == ' ' || *s == '\t' || *s == '\r') s++;
+      if(!*s || *s == '#') continue;
+      char *comma = strchr(s, ',');
+      const char *name, *url;
+      if(comma > s) { *comma = 0; name = s; url = comma + 1; }
+      else          { name = "播客"; url = s; }
+      while(*url == ' ' || *url == '\t' || *url == '\r') url++;
+      if(*name && !strncmp(url, "http", 4))
+        addFeed(name, url);
     }
     f.close();
   }
@@ -750,29 +753,39 @@ bool podcastSetFeedText(const char *text)
 
   // 原来这是栈上 41 KB 的数组，主循环任务栈只有 8 KB，一导入就栈溢出复位。
   PodFeed *tmp = (PodFeed *)ps_malloc(sizeof(PodFeed) * PODCAST_MAX_FEEDS);
-  if(!tmp) tmp = (PodFeed *)malloc(sizeof(PodFeed) * PODCAST_MAX_FEEDS);
-  if(!tmp) return(false);
+  if(!tmp) return(false);     // R220：PSRAM-only，不回退内部堆
   int n = 0;
   bool tooMany = false;
-  String body(text);
-  int start = 0;
-  while(start < (int)body.length())
+  // R221：指针扫描 + 栈行缓冲，解析零堆分配（text 本体是调用方已有的
+  // String，不动它）。
+  const char *pp = text;
+  const char *tail = pp + strlen(text);
+  char lbuf[300];
+  while(pp < tail)
   {
-    int eol = body.indexOf('\n', start);
-    String line = (eol < 0) ? body.substring(start) : body.substring(start, eol);
-    start = (eol < 0) ? (int)body.length() : eol + 1;
-    line.trim();
-    if(!line.length() || line[0] == '#') continue;
-    const int comma = line.indexOf(',');
-    String name = (comma > 0) ? line.substring(0, comma) : String("播客");
-    String url  = (comma > 0) ? line.substring(comma + 1) : line;
-    name.trim();
-    url.trim();
-    if(!name.length() || !url.startsWith("http")) continue;
-    if(url.length() >= PODCAST_URL_LEN) continue;   // would be truncated
+    const char *nl = (const char *)memchr(pp, '\n', (size_t)(tail - pp));
+    size_t len = nl ? (size_t)(nl - pp) : (size_t)(tail - pp);
+    if(len >= sizeof(lbuf)) len = sizeof(lbuf) - 1;
+    memcpy(lbuf, pp, len); lbuf[len] = 0;
+    pp = nl ? nl + 1 : tail;
+    char *s = lbuf;
+    while(*s == ' ' || *s == '\t' || *s == '\r') s++;
+    if(!*s || *s == '#') continue;
+    char *comma = strchr(s, ',');
+    const char *name = (comma > s) ? s : "播客";
+    char *url = (comma > s) ? comma + 1 : s;
+    if(comma > s) *comma = 0;
+    while(*url == ' ' || *url == '\t' || *url == '\r') url++;
+    // 去掉 name/url 尾部空白（行尾 \r 等）
+    char *ne = s + strlen(s);
+    while(ne > s && (ne[-1] == ' ' || ne[-1] == '\t' || ne[-1] == '\r')) *--ne = 0;
+    char *ue = url + strlen(url);
+    while(ue > url && (ue[-1] == ' ' || ue[-1] == '\t' || ue[-1] == '\r')) *--ue = 0;
+    if(!*name || strncmp(url, "http", 4)) continue;
+    if(strlen(url) >= PODCAST_URL_LEN) continue;   // would be truncated
     if(n >= PODCAST_MAX_FEEDS) { tooMany = true; break; }
-    strlcpy(tmp[n].name, name.c_str(), sizeof(tmp[n].name));
-    strlcpy(tmp[n].url, url.c_str(), sizeof(tmp[n].url));
+    strlcpy(tmp[n].name, name, sizeof(tmp[n].name));
+    strlcpy(tmp[n].url, url, sizeof(tmp[n].url));
     n++;
   }
   if(tooMany || n <= 0) { free(tmp); return(false); }

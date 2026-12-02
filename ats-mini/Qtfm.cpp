@@ -38,10 +38,9 @@ static uint32_t playingId = 0;
 static bool ensureStations()
 {
   if(stations) return(true);
-  // ~78 KB: 全量台表放 PSRAM，内部堆留给 Wi-Fi / 音频通路。
+  // ~78 KB: 全量台表放 PSRAM。R219（阿龙长期规矩：能放 PSRAM 的就放 PSRAM）：
+  // 删掉内部堆回退——PSRAM 放不下宁可加载失败，也不许切碎片内部堆。
   stations = (QtfStation *)ps_malloc(sizeof(QtfStation) * QTFM_MAX_STATIONS);
-  if(!stations)
-    stations = (QtfStation *)malloc(sizeof(QtfStation) * QTFM_MAX_STATIONS);
   return(stations != nullptr);
 }
 
@@ -105,6 +104,20 @@ static int findGroup(const char *name)
 //        be http://lhttp.qingting.fm/live/<id>/64k.mp3)
 // Unrecognised lines are silently skipped, so the first-time download path
 // (old format) and the web editor path (new format) both work.
+
+// R221（阿龙长期规矩：能放 PSRAM 的就放 PSRAM + 解析不许碎内部堆）：
+// 蜻蜓表可上千行，逐行 String 会产生几千次瞬态内部堆分配把堆打成筛子。
+// 改为固定栈缓冲逐行读 + 指针切分，全程零堆分配。
+static void qtfTrim(char *s)
+{
+  size_t lead = 0;
+  while(s[lead] == ' ' || s[lead] == '\t' || s[lead] == '\r') lead++;
+  if(lead) memmove(s, s + lead, strlen(s + lead) + 1);
+  size_t len = strlen(s);
+  while(len && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r'))
+    s[--len] = 0;
+}
+
 static bool loadTable()
 {
   groupCount = 0;
@@ -115,51 +128,53 @@ static bool loadTable()
   if(!f) return(false);
 
   int currentGroupIdx = -1;   // -1 = no "[group]" seen yet (new format)
+  char lbuf[224];
   while(f.available() && stationCount < QTFM_MAX_STATIONS)
   {
-    String line = f.readStringUntil('\n');
-    line.trim();
-    if(!line.length() || line[0] == '#') continue;
+    int ln = f.readBytesUntil('\n', lbuf, sizeof(lbuf) - 1);
+    lbuf[ln] = 0;
+    qtfTrim(lbuf);
+    if(!lbuf[0] || lbuf[0] == '#') continue;
 
     // --- New format: "[group]" header line ---
-    if(line[0] == '[' && line[line.length() - 1] == ']')
+    const size_t llen = strlen(lbuf);
+    if(lbuf[0] == '[' && lbuf[llen - 1] == ']')
     {
-      String g = line.substring(1, line.length() - 1);
-      g.trim();
-      if(!g.length()) continue;
+      lbuf[llen - 1] = 0;
+      char *g = lbuf + 1;
+      qtfTrim(g);
+      if(!*g) continue;
       // Ensure group exists.
-      currentGroupIdx = findGroup(g.c_str());
+      currentGroupIdx = findGroup(g);
       if(currentGroupIdx < 0)
       {
         if(groupCount >= QTFM_MAX_GROUPS) continue;
         currentGroupIdx = groupCount++;
-        safeName(groups[currentGroupIdx].name, sizeof(groups[currentGroupIdx].name),
-                 g.c_str());
+        safeName(groups[currentGroupIdx].name, sizeof(groups[currentGroupIdx].name), g);
       }
       continue;
     }
 
     // --- Old format: "group|name|content_id" (two pipes) ---
-    const int pipe1 = line.indexOf('|');
-    if(pipe1 > 0)
+    char *pipe1 = strchr(lbuf, '|');
+    if(pipe1 && pipe1 > lbuf)
     {
-      const int pipe2 = line.indexOf('|', pipe1 + 1);
-      if(pipe2 > pipe1)
+      char *pipe2 = strchr(pipe1 + 1, '|');
+      if(pipe2)
       {
-        String g = line.substring(0, pipe1);
-        String n = line.substring(pipe1 + 1, pipe2);
-        String id = line.substring(pipe2 + 1);
-        g.trim(); n.trim(); id.trim();
-        const uint32_t v = (uint32_t)strtoul(id.c_str(), nullptr, 10);
-        if(!g.length() || !n.length() || v == 0) continue;
-        int gi = findGroup(g.c_str());
+        *pipe1 = 0; *pipe2 = 0;
+        char *g = lbuf, *n = pipe1 + 1, *id = pipe2 + 1;
+        qtfTrim(g); qtfTrim(n); qtfTrim(id);
+        const uint32_t v = (uint32_t)strtoul(id, nullptr, 10);
+        if(!*g || !*n || v == 0) continue;
+        int gi = findGroup(g);
         if(gi < 0)
         {
           if(groupCount >= QTFM_MAX_GROUPS) continue;
           gi = groupCount++;
-          safeName(groups[gi].name, sizeof(groups[gi].name), g.c_str());
+          safeName(groups[gi].name, sizeof(groups[gi].name), g);
         }
-        safeName(stations[stationCount].name, sizeof(stations[0].name), n.c_str());
+        safeName(stations[stationCount].name, sizeof(stations[0].name), n);
         stations[stationCount].id = v;
         stations[stationCount].group = (uint8_t)gi;
         stationCount++;
@@ -168,31 +183,30 @@ static bool loadTable()
     }
 
     // --- New format: "name,URL" (comma, URL contains qingting live) ---
-    const int comma = line.indexOf(',');
-    if(comma > 0)
+    char *comma = strchr(lbuf, ',');
+    if(comma && comma > lbuf)
     {
-      String n = line.substring(0, comma);
-      String url = line.substring(comma + 1);
-      n.trim(); url.trim();
-      if(!n.length() || !url.length()) continue;
-      uint32_t v = idFromQingtingUrl(url.c_str());
+      *comma = 0;
+      char *n = lbuf, *url = comma + 1;
+      qtfTrim(n); qtfTrim(url);
+      if(!*n || !*url) continue;
+      uint32_t v = idFromQingtingUrl(url);
       if(v == 0) continue;     // URL must be valid qingting live URL
       // Resolve group for new-format line: use current "[group]" or default
       // to "未分组" if none seen yet.
       int gi = currentGroupIdx;
       if(gi < 0)
       {
-        String defaultGroup = "未分组";
-        gi = findGroup(defaultGroup.c_str());
+        gi = findGroup("未分组");
         if(gi < 0)
         {
           if(groupCount >= QTFM_MAX_GROUPS) continue;
           gi = groupCount++;
-          safeName(groups[gi].name, sizeof(groups[gi].name), defaultGroup.c_str());
+          safeName(groups[gi].name, sizeof(groups[gi].name), "未分组");
         }
         currentGroupIdx = gi;
       }
-      safeName(stations[stationCount].name, sizeof(stations[0].name), n.c_str());
+      safeName(stations[stationCount].name, sizeof(stations[0].name), n);
       stations[stationCount].id = v;
       stations[stationCount].group = (uint8_t)gi;
       stationCount++;
@@ -218,12 +232,24 @@ bool qtfmInit()
 //
 // 输出新格式：先 [组名]，再 台名,URL；解析时同时兼容新旧格式，见 loadTable()。
 //
-String qtfmTableText()
+// R221：列表文本在 PSRAM 组装（1080 台 ~60KB，String 渐增会打爆内部堆）。
+// 缓冲保留到下次调用（发送/拼接期间要活着），调用方不要 free。
+bool qtfmTableTextTo(char **buf, size_t *len)
 {
-  String out;
-  out.reserve((size_t)stationCount * 64U + 128U);
-  out += "# 蜻蜓FM 电台列表（独立分类）：[组名] + 台名,URL\n";
-  out += "# URL 示例：http://lhttp.qingting.fm/live/1234/64k.mp3\n";
+  static char *sLast = nullptr;
+  if(sLast) { free(sLast); sLast = nullptr; }
+
+  const size_t cap = (size_t)stationCount * 96U + 256U;
+  char *out = (char *)ps_malloc(cap);
+  if(!out) return(false);
+  size_t n = 0;
+  auto put = [&](const char *s) {
+    const size_t sl = strlen(s);
+    if(n + sl < cap) { memcpy(out + n, s, sl); n += sl; }
+  };
+
+  put("# 蜻蜓FM 电台列表（独立分类）：[组名] + 台名,URL\n");
+  put("# URL 示例：http://lhttp.qingting.fm/live/1234/64k.mp3\n");
   for(int g = 0; g < groupCount; g++)
   {
     // Skip groups that happen to have no stations (shouldn't normally happen).
@@ -232,83 +258,102 @@ String qtfmTableText()
       if(stations[i].group == (uint8_t)g) { hasStations = true; break; }
     if(!hasStations) continue;
 
-    out += '[';
-    out += groups[g].name;
-    out += "]\n";
+    put("[");
+    put(groups[g].name);
+    put("]\n");
     for(int i = 0; i < stationCount; i++)
     {
       if(stations[i].group != (uint8_t)g) continue;
-      out += stations[i].name;
-      out += ',';
+      put(stations[i].name);
+      put(",");
       char url[96];
       snprintf(url, sizeof(url),
                "http://lhttp.qingting.fm/live/%lu/64k.mp3",
                (unsigned long)stations[i].id);
-      out += url;
-      out += '\n';
+      put(url);
+      put("\n");
     }
   }
-  return(out);
+  out[n] = 0;
+  sLast = out;
+  *buf = out;
+  *len = n;
+  return(true);
 }
 
-bool qtfmSetTableText(const String &text)
+String qtfmTableText()
+{
+  // 兼容包装（网页编辑页仍走 String 模板；导出路径已改用 To 版零内部堆）。
+  char *b = nullptr; size_t l = 0;
+  qtfmTableTextTo(&b, &l);
+  return(String(b ? b : ""));
+}
+
+bool qtfmSetTableText(const char *text)
 {
   // 按接收机同样的规则先数一遍：最多 QTFM_MAX_GROUPS 组、QTFM_MAX_STATIONS 台。
   // 同时兼容新旧格式：[组名] + 台名,URL （新）和 组名|台名|content_id （旧）。
-  String gNames[QTFM_MAX_GROUPS];
+  // R221：全程指针扫描 + 栈行缓冲，解析零堆分配；上千行逐行 substring 曾把内部堆打碎。
+  if(!text) return(false);
+  char gNames[QTFM_MAX_GROUPS][48];
   int gCount = 0;
   int total = 0;
-  int start = 0;
   int currentGroupIdx = -1;    // 新格式跟踪当前分组
+  const char *pp = text;
+  const char *tail = pp + strlen(text);
+  char lbuf[224];
 
-  while(start < (int)text.length())
+  while(pp < tail)
   {
-    int eol = text.indexOf('\n', start);
-    String line = (eol < 0) ? text.substring(start) : text.substring(start, eol);
-    start = (eol < 0) ? (int)text.length() : eol + 1;
-    line.trim();
-    if(!line.length() || line[0] == '#') continue;
+    const char *nl = (const char *)memchr(pp, '\n', (size_t)(tail - pp));
+    size_t len = nl ? (size_t)(nl - pp) : (size_t)(tail - pp);
+    if(len >= sizeof(lbuf)) len = sizeof(lbuf) - 1;
+    memcpy(lbuf, pp, len); lbuf[len] = 0;
+    pp = nl ? nl + 1 : tail;
+    qtfTrim(lbuf);
+    if(!lbuf[0] || lbuf[0] == '#') continue;
 
     // 新格式分组行：[组名]
-    if(line[0] == '[' && line[line.length() - 1] == ']')
+    const size_t llen = strlen(lbuf);
+    if(lbuf[0] == '[' && lbuf[llen - 1] == ']')
     {
-      String g = line.substring(1, line.length() - 1);
-      g.trim();
-      if(!g.length()) continue;
+      lbuf[llen - 1] = 0;
+      char *g = lbuf + 1;
+      qtfTrim(g);
+      if(!*g) continue;
       // 检查组是否存在
       bool known = false;
       for(int i = 0; i < gCount; i++)
-        if(gNames[i] == g) { known = true; currentGroupIdx = i; break; }
+        if(!strcmp(gNames[i], g)) { known = true; currentGroupIdx = i; break; }
       if(!known)
       {
         if(gCount >= QTFM_MAX_GROUPS) return(false);
         currentGroupIdx = gCount;
-        gNames[gCount++] = g;
+        strlcpy(gNames[gCount++], g, sizeof(gNames[0]));
       }
       continue;
     }
 
     // 旧格式：两个 |
-    const int pipe1 = line.indexOf('|');
-    if(pipe1 > 0)
+    char *pipe1 = strchr(lbuf, '|');
+    if(pipe1 && pipe1 > lbuf)
     {
-      const int pipe2 = line.indexOf('|', pipe1 + 1);
-      if(pipe2 > pipe1)
+      char *pipe2 = strchr(pipe1 + 1, '|');
+      if(pipe2)
       {
-        String g = line.substring(0, pipe1);
-        String n = line.substring(pipe1 + 1, pipe2);
-        String id = line.substring(pipe2 + 1);
-        g.trim(); n.trim(); id.trim();
-        const uint32_t v = (uint32_t)strtoul(id.c_str(), nullptr, 10);
-        if(!g.length() || !n.length() || v == 0) continue;
+        *pipe1 = 0; *pipe2 = 0;
+        char *g = lbuf, *n = pipe1 + 1, *id = pipe2 + 1;
+        qtfTrim(g); qtfTrim(n); qtfTrim(id);
+        const uint32_t v = (uint32_t)strtoul(id, nullptr, 10);
+        if(!*g || !*n || v == 0) continue;
 
         bool known = false;
         for(int i = 0; i < gCount; i++)
-          if(gNames[i] == g) { known = true; break; }
+          if(!strcmp(gNames[i], g)) { known = true; break; }
         if(!known)
         {
           if(gCount >= QTFM_MAX_GROUPS) return(false);
-          gNames[gCount++] = g;
+          strlcpy(gNames[gCount++], g, sizeof(gNames[0]));
         }
         if(++total > QTFM_MAX_STATIONS) return(false);
         continue;
@@ -316,26 +361,25 @@ bool qtfmSetTableText(const String &text)
     }
 
     // 新格式：台名,URL
-    const int comma = line.indexOf(',');
-    if(comma > 0)
+    char *comma = strchr(lbuf, ',');
+    if(comma && comma > lbuf)
     {
-      String n = line.substring(0, comma);
-      String url = line.substring(comma + 1);
-      n.trim(); url.trim();
-      if(!n.length() || !url.length()) continue;
-      if(idFromQingtingUrl(url.c_str()) == 0) continue;   // URL 必须合法
+      *comma = 0;
+      char *n = lbuf, *url = comma + 1;
+      qtfTrim(n); qtfTrim(url);
+      if(!*n || !*url) continue;
+      if(idFromQingtingUrl(url) == 0) continue;   // URL 必须合法
       // 新格式未分组的情况：用 "未分组"
       if(currentGroupIdx < 0)
       {
-        String defaultGroup = "未分组";
         bool known = false;
         for(int i = 0; i < gCount; i++)
-          if(gNames[i] == defaultGroup) { known = true; currentGroupIdx = i; break; }
+          if(!strcmp(gNames[i], "未分组")) { known = true; currentGroupIdx = i; break; }
         if(!known)
         {
           if(gCount >= QTFM_MAX_GROUPS) return(false);
           currentGroupIdx = gCount;
-          gNames[gCount++] = defaultGroup;
+          strlcpy(gNames[gCount++], "未分组", sizeof(gNames[0]));
         }
       }
       if(++total > QTFM_MAX_STATIONS) return(false);
@@ -349,8 +393,8 @@ bool qtfmSetTableText(const String &text)
   // 1080 台一次写完要 0.87 s（日志实测），写 Flash 时主循环和音频跟着停。
   // 分 4 KB 一块写、每块让出 1 ms，总时间不变但不整段卡住（R94）。
   {
-    const size_t len = text.length();
-    const uint8_t *p = (const uint8_t *)text.c_str();
+    const size_t len = strlen(text);
+    const uint8_t *p = (const uint8_t *)text;
     size_t done = 0;
     while(done < len)
     {
@@ -483,8 +527,9 @@ bool qtfmDownload()
   out.print("# 蜻蜓FM 电台列表（独立分类）：[组名] + 台名,URL\n");
   out.print("# URL 示例：http://lhttp.qingting.fm/live/1234/64k.mp3\n");
 
+  // R219（阿龙长期规矩）：去重表只许 PSRAM；分配失败 seen 为空，
+  // seenCount 保持 0，导出时自动跳过去重（534/539 行已有判空保护）。
   uint32_t *seen = (uint32_t *)ps_malloc(sizeof(uint32_t) * QTFM_MAX_STATIONS);
-  if(!seen) seen = (uint32_t *)malloc(sizeof(uint32_t) * QTFM_MAX_STATIONS);
   int seenCount = 0;
   int total = 0;
   const uint32_t started = millis();

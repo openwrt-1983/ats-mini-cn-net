@@ -180,7 +180,7 @@ bool favSetText(const char *text, String &err)
   // 先按新文本建一份临时列表，全部合法才替换，避免存一半。
   char *nlab = (char *)ps_malloc((size_t)FAV_MAX * FAV_LABEL_LEN);
   char *npth = (char *)ps_malloc((size_t)FAV_MAX * FAV_PATH_LEN);
-  uint8_t *nkind = (uint8_t *)malloc(FAV_MAX);
+  uint8_t *nkind = (uint8_t *)ps_malloc(FAV_MAX);   // R220：PSRAM-only
   if(!nlab || !npth || !nkind)
   {
     free(nlab); free(npth); free(nkind);

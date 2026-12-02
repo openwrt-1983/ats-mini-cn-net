@@ -55,7 +55,72 @@ static const char *restoreError = nullptr;
 // Helpers
 //
 
-static void backupLine(String &out, const char *key, long value)
+// R221（阿龙长期规矩：能放 PSRAM 的就放 PSRAM + 解析不许碎内部堆）：
+// 恢复解析的行累积器与导出文本原来全是 String += 渐增扩容——上千行配置
+// 会把内部堆留下几十个 4KB~512KB 的碎片块。统一改为 PSRAM 缓冲（heap_caps
+// 渐增翻倍扩容），解析结束后一次消费。
+struct PsBuf { char *p = nullptr; size_t len = 0, cap = 0; bool fail = false; };
+
+// 追加原始文本（不带换行）。PSRAM 渐增翻倍扩容，失败置 fail。
+static void psAppendRaw(PsBuf &b, const char *s, size_t maxCap)
+{
+  const size_t sl = strlen(s);
+  if(b.len + sl + 1 > maxCap) { b.fail = true; return; }
+  if(b.len + sl + 1 > b.cap)
+  {
+    size_t nc = b.cap ? b.cap : 4096;
+    while(nc < b.len + sl + 1) nc *= 2;
+    if(nc > maxCap) nc = maxCap;
+    char *nb = (char *)heap_caps_realloc(b.p, nc, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if(!nb) { b.fail = true; return; }
+    b.p = nb; b.cap = nc;
+  }
+  memcpy(b.p + b.len, s, sl);
+  b.len += sl;
+  b.p[b.len] = 0;
+}
+
+// 追加一行（自动补换行），成功返回 true，容量不足返回 false。
+static bool psAppendLine(PsBuf &b, const char *s, size_t maxCap)
+{
+  const size_t sl = strlen(s);
+  if(b.len + sl + 2 > maxCap) { b.fail = true; return false; }
+  psAppendRaw(b, s, maxCap);
+  if(b.fail) return false;
+  if(b.len + 1 > b.cap)
+  {
+    size_t nc = b.cap ? b.cap * 2 : 4096;
+    if(nc > maxCap) nc = maxCap;
+    char *nb = (char *)heap_caps_realloc(b.p, nc, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if(!nb) { b.fail = true; return false; }
+    b.p = nb; b.cap = nc;
+  }
+  b.p[b.len++] = '\n';
+  b.p[b.len] = 0;
+  return true;
+}
+
+static void psBufReset(PsBuf &b)
+{
+  if(b.p) { free(b.p); b.p = nullptr; }
+  b.len = 0; b.cap = 0; b.fail = false;
+}
+
+// 导出文本的渐增累积器。原来 String out 渐增到 96KB = 上千次内部堆
+// realloc，碎片遍布全堆；导出走 PSRAM（PsOut 语义与 String += 兼容，
+// backupBuildTo 主体无需逐行改动）。
+class PsOut
+{
+public:
+  PsBuf b;
+  PsOut() { }
+  ~PsOut() { }                       // 缓冲交给调用方，不在此释放
+  PsOut &operator+=(const char *s)   { psAppendRaw(b, s, 512U * 1024U); return *this; }
+  PsOut &operator+=(const String &s) { psAppendRaw(b, s.c_str(), 512U * 1024U); return *this; }
+  PsOut &operator+=(char c)          { char t[2] = { c, 0 }; psAppendRaw(b, t, 512U * 1024U); return *this; }
+};
+
+static void backupLine(PsOut &out, const char *key, long value)
 {
   out += key;
   out += '=';
@@ -63,7 +128,7 @@ static void backupLine(String &out, const char *key, long value)
   out += '\n';
 }
 
-static void backupValue(String &out, const char *key, const String &value)
+static void backupValue(PsOut &out, const char *key, const String &value)
 {
   out += key;
   out += '=';
@@ -146,10 +211,14 @@ static String backupTimestamp()
 // Export
 //
 
-String backupBuild()
+bool backupBuildTo(char **buf, size_t *len)
 {
-  String out;
-  out.reserve(12288);
+  // R221：导出文本全部在 PSRAM 组装（原来 String out 渐增 96KB = 上千次
+  // 内部堆 realloc 碎遍全堆）。缓冲保留到下次导出（PSRAM 常驻无害）。
+  static char *sLastExport = nullptr;
+  if(sLastExport) { free(sLastExport); sLastExport = nullptr; }
+
+  PsOut out;
 
   out += "# ATS-Mini 配置文件\n";
   out += "# 固件 ";
@@ -395,12 +464,16 @@ String backupBuild()
       File f = LittleFS.open(NETRADIO_PATH, "r");
       if(f)
       {
+        // R221：行直读栈缓冲，不再 String 中转。
+        char lbuf[300];
         while(f.available())
         {
-          String station = f.readStringUntil('\n');
-          station.trim();
-          if(!station.length()) continue;
-          out += station;
+          int ln = f.readBytesUntil('\n', lbuf, sizeof(lbuf) - 1);
+          lbuf[ln] = 0;
+          char *s = lbuf;
+          while(*s == ' ' || *s == '\t' || *s == '\r') s++;
+          if(!*s) continue;
+          out += s;
           out += '\n';
         }
         f.close();
@@ -414,24 +487,34 @@ String backupBuild()
     out += "# 每行一台，格式 台名,URL；单独一行 [分组名] 表示分组"
            "（最多 16 组、1400 台）\n";
     {
-      const String tabs = qtfmTableText();
-      int start = 0;
-      while(start < (int)tabs.length())
+      // R221：蜻蜓列表文本直接在 PSRAM 组装，指针逐行拷出，零内部堆。
+      char *tabs = nullptr; size_t tabsLen = 0;
+      if(qtfmTableTextTo(&tabs, &tabsLen) && tabs)
       {
-        int eol = tabs.indexOf('\n', start);
-        String line = (eol < 0) ? tabs.substring(start)
-                                : tabs.substring(start, eol);
-        start = (eol < 0) ? (int)tabs.length() : eol + 1;
-        line.trim();
-        if(!line.length()) continue;
-        if(line[0] == '#') continue;   // qtfmTableText() 自带的说明行不再重复写
-        out += line;
-        out += '\n';
+        const char *tp = tabs;
+        while(tp && *tp)
+        {
+          const char *te = strchr(tp, '\n');
+          size_t tl = te ? (size_t)(te - tp) : strlen(tp);
+          char lbuf[224];
+          if(tl >= sizeof(lbuf)) tl = sizeof(lbuf) - 1;
+          memcpy(lbuf, tp, tl); lbuf[tl] = 0;
+          tp = te ? te + 1 : nullptr;
+          char *s = lbuf;
+          while(*s == ' ' || *s == '\t' || *s == '\r') s++;
+          if(!*s || *s == '#') continue;   // qtfmTableTextTo() 自带的说明行不再重复写
+          out += s;
+          out += '\n';
+        }
       }
     }
   }
 
-  return out;
+  if(out.b.fail || !out.b.p) { psBufReset(out.b); *buf = nullptr; *len = 0; return false; }
+  sLastExport = out.b.p;             // 保留到下次导出（发送期间要活着）
+  *buf = out.b.p;
+  *len = out.b.len;
+  return true;
 }
 
 // One parsed line. Returns true when the key was recognised and accepted.
@@ -452,8 +535,9 @@ static bool nrBlankSeen = false, nrSleepSeen = false;
 static int nrBlankSec = 0, nrSleepMin = 0;
 static bool nrBriSeen = false;
 static int nrBrightness = 0;
-static String nrPlaylist;
-static String nrQtfm;
+// R221：五个行累积器走 PSRAM（PsBuf 定义见文件头部 Helpers 区）。
+static PsBuf nrPlaylist, nrQtfm, nrPodFeeds, nrTvList, nrConnText;
+
 static bool nrSambaSeen = false, nrDavSeen = false;
 static String nrSmbHost, nrSmbShare, nrSmbUser, nrSmbPass;
 static String nrDavUrl, nrDavUser, nrDavPass;
@@ -464,16 +548,13 @@ static String nrSubHost, nrSubUser, nrSubPass, nrSubPath;
 // 播客订阅: bare "组名,URL" lines under the 播客 section header, collected here
 // and written once (podcastSetFeedText replaces the whole list).
 static bool nrPodFeedsSeen = false;
-static String nrPodFeeds;
 // 网络电视频道列表：备份文件中 "# ---- 网络电视" 分节下的裸行攒在这里，
 // 解析完一次性交给 netTvSetList()，和播客/电台列表按标题分节互不混淆。
 static bool nrTvSeen = false;
-static String nrTvList;
 
 // 网络共享的连接列表（R135）：备份文件中 "# ---- Samba ----" 这类分节下的
 // 行先原样攒起来，文件读完一次性交给 ncSetText() 校验，避免半截生效。
 static int nrConnKind = -1;
-static String nrConnText;
 
 static bool applyNetRadioBackup(const String &name, const String &value)
 {
@@ -546,28 +627,21 @@ static bool applyNetRadioBackup(const String &name, const String &value)
   {
     // Old format: the whole list escaped onto one line.
     if(value.length() > 512U * 1024U) return false;
-    nrPlaylist += backupUnescape(value);
-    if(nrPlaylist.length() && nrPlaylist[nrPlaylist.length() - 1] != '\n')
-      nrPlaylist += '\n';
-    return true;
+    // R221：追加进 PSRAM 累积器，不再 String += 渐增扩容碎内部堆。
+    String un = backupUnescape(value);
+    return(psAppendLine(nrPlaylist, un.c_str(), 512U * 1024U));
   }
   if(name == "station")
   {
     // New format: one "name,url" station per line. Appended in file order.
     if(value.length() > 512) return false;
-    if(nrPlaylist.length() + value.length() + 1 > 512U * 1024U) return false;
-    nrPlaylist += value;
-    nrPlaylist += '\n';
-    return true;
+    return(psAppendLine(nrPlaylist, value.c_str(), 512U * 1024U));
   }
   if(name == "qtfmtab")
   {
     // 蜻蜓FM 电台列表：新格式 [组名] + 台名,URL，独立于网络收音机列表。
     if(value.length() > 512) return false;
-    if(nrQtfm.length() + value.length() + 2 > 200U * 1024U) return false;
-    nrQtfm += value;
-    nrQtfm += '\n';
-    return true;
+    return(psAppendLine(nrQtfm, value.c_str(), 200U * 1024U));
   }
   if(name == "samba")
   {
@@ -605,11 +679,8 @@ static bool applyNetRadioBackup(const String &name, const String &value)
   {
     // New format: one bare "组名,URL" line per subscription.
     if(value.length() > 512) return false;
-    if(nrPodFeeds.length() + value.length() + 1 > 8U * 1024U) return false;
-    nrPodFeeds += value;
-    nrPodFeeds += '\n';
-    nrPodFeedsSeen = true;
-    return true;
+    nrPodFeedsSeen = psAppendLine(nrPodFeeds, value.c_str(), 8U * 1024U);
+    return(nrPodFeedsSeen);
   }
   if(name == "podfeeds")
   {
@@ -643,8 +714,8 @@ static bool applyNetRadioBackup(const String &name, const String &value)
 // backups leave the stored network playback configuration as it is.
 static void restoreNetRadioFiles()
 {
-  if(!nrPinsSeen && nrVolume < 0 && nrLoop < 0 && !nrPlaylist.length() &&
-     !nrQtfm.length() &&
+  if(!nrPinsSeen && nrVolume < 0 && nrLoop < 0 && !nrPlaylist.len &&
+     !nrQtfm.len &&
      !nrSambaSeen && !nrDavSeen && !nrSubSeen && !nrPodFeedsSeen && !nrTvSeen &&
      !nrBlankSeen && !nrSleepSeen && !nrBriSeen)
     return;
@@ -660,15 +731,15 @@ static void restoreNetRadioFiles()
   // Brightness is stored by its own setter; it rewrites the same config file.
   if(nrBriSeen) netRadioSetBrightness(nrBrightness);
 
-  if(nrPlaylist.length())
+  if(nrPlaylist.len)
   {
     File f = LittleFS.open(NETRADIO_PATH, "w");
-    if(f) { f.print(nrPlaylist); f.close(); }
+    if(f) { f.write((const uint8_t *)nrPlaylist.p, nrPlaylist.len); f.close(); }
   }
 
   // 蜻蜓FM 电台列表写自己的 /qtfm.txt，和上面的网络收音机列表互不影响。
-  if(nrQtfm.length())
-    qtfmSetTableText(nrQtfm);
+  if(nrQtfm.len)
+    qtfmSetTableText(nrQtfm.p);
 
   if(nrLoop >= 0)
     netShareSetLoopMode(nrLoop);
@@ -691,11 +762,11 @@ static void restoreNetRadioFiles()
                        nrSubPass.c_str(), nrSubHttps, nrSubPath.c_str());
 
   if(nrPodFeedsSeen)
-    podcastSetFeedText(nrPodFeeds.c_str());
+    podcastSetFeedText(nrPodFeeds.p);
 
   if(nrTvSeen)
   {
-    if(netTvSetList(nrTvList.c_str())) restoreApplied++;
+    if(netTvSetList(nrTvList.p)) restoreApplied++;
     else restoreSkipped++;
   }
 
@@ -950,10 +1021,10 @@ bool backupTick()
   restoreSkipped = 0;
   restoreError = nullptr;
   nrPinsSeen = false; nrVolume = -1;
-  nrPlaylist = "";
-  nrQtfm = "";
+  psBufReset(nrPlaylist);
+  psBufReset(nrQtfm);
   nrConnKind = -1;
-  nrConnText = "";
+  psBufReset(nrConnText);
   nrSambaSeen = false; nrDavSeen = false;
   nrBlankSeen = false; nrSleepSeen = false; nrBriSeen = false;
 
@@ -974,7 +1045,7 @@ bool backupTick()
   bool tvSection = false;
 
   nrTvSeen = false;
-  nrTvList = "";
+  psBufReset(nrTvList);
 
   while(file.available())
   {
@@ -992,8 +1063,7 @@ bool backupTick()
         nrConnKind = ncKindFromHeader(line.c_str());
         if(nrConnKind >= 0)
         {
-          nrConnText += line;
-          nrConnText += '\n';
+          psAppendLine(nrConnText, line.c_str(), 64U * 1024U);
         }
       }
       continue;
@@ -1002,11 +1072,7 @@ bool backupTick()
     if(nrConnKind >= 0)
     {
       // 连接列表行：名称,字段|字段…，原样攒着，最后统一校验落盘。
-      if(nrConnText.length() + line.length() + 2 < 16U * 1024U)
-      {
-        nrConnText += line;
-        nrConnText += '\n';
-      }
+      psAppendLine(nrConnText, line.c_str(), 16U * 1024U);
       restoreApplied++;
       continue;
     }
@@ -1022,10 +1088,8 @@ bool backupTick()
       // 必须排在播客/电台之前，否则会被当成电台订阅吞掉。
       if(tvSection)
       {
-        if(nrTvList.length() + line.length() + 2 < 32U * 1024U)
+        if(psAppendLine(nrTvList, line.c_str(), 32U * 1024U))
         {
-          nrTvList += line;
-          nrTvList += '\n';
           nrTvSeen = true;
           restoreApplied++;
         }
@@ -1145,10 +1209,10 @@ bool backupTick()
 
   // 连接列表：整段校验通过才替换 /netconn.txt（顺序不变，已选中的账号也就
   // 不会跑偏），随后把每类当前账号重新写进生效配置。
-  if(nrConnText.length())
+  if(nrConnText.len)
   {
     String err;
-    if(ncSetText(nrConnText.c_str(), err))
+    if(ncSetText(nrConnText.p, err))
     {
       for(int k = 0; k < NC_KIND_COUNT; k++)
         if(ncCount(k) > 0) ncApply(k, ncActive(k));

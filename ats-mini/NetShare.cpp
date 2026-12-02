@@ -1012,8 +1012,9 @@ static bool davListTry(const char *path, bool useHttps)
     // Skip the first entry (the collection itself) by remembering the
     // request path's decoded form.
     String self = path;
+    // R220（阿龙长期规矩）：512KB 目录响应体只许 PSRAM，不回退内部堆
+    // （内部堆最大块本来就装不下 512KB，回退是死代码，删掉以免误导）。
     char *body = (char *)ps_malloc(DAV_BODY_CAP + 1);
-    if(!body) body = (char *)malloc(DAV_BODY_CAP + 1);
     if(!body)
     {
       strlcpy(davErr, "内存不足", sizeof(davErr));

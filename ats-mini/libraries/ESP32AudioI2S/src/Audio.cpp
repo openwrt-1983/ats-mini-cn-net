@@ -5,7 +5,12 @@
 // 每次打开本源码先读实施规划.md 的规则清单 + 待确认清单 + 交接页。
 // 硬规则：①一次只改一条，先登记 R 号再动手；②默认只编/只发 16M，
 // 8M 不复制桌面、不复制归档；③默认增量编译，clean 才全量；
-// ④桌面旧固件用 rm -f 永久删除，不进回收站；⑤已否决方案不得重做。
+// ④桌面旧固件用 rm -f 永久删除，不进回收站；⑤已否决方案不得重做；
+// ⑥音频播放一律跳过封面/元数据（udta/meta/ilst/chpl），不解析不缓存，
+//   只要 ASC+mdat+stsz 齐全就回跳 mdat 播音频；跳的是封面那段数据，不是跳
+//   过整个节目；只有明确说"要封面"才解析（实施规划规则 29 / R213）。
+// ⑦编译归档/复制桌面后不自动上传 GitHub Release，只有阿龙明确说"上传"
+//   才传最新能用的一版（实施规划规则 30）。
 // ============================================================
 
 /*****************************************************************************************************************************************************
@@ -25,6 +30,7 @@ char audioI2SVers[] = "\
 *****************************************************************************************************************************************************/
 
 #include "Audio.h"
+#include <esp_heap_caps.h>   // R220：b64 临时缓冲改 PSRAM
 #include "aac_decoder/aac_decoder.h"
 #include "flac_decoder/flac_decoder.h"
 #include "mp3_decoder/mp3_decoder.h"
@@ -2329,6 +2335,40 @@ static bool ascHasSbr(const uint8_t* asc, int len) {
     return false;
 }
 
+// R209: ISO/IEC 14496-1 descriptors use an "expandable" size: a tag byte
+// followed by 1..4 bytes, bit7 = 1 means "more size bytes follow". The old
+// esds parser only matched the 4-byte extended form (\x80\x80\x80) and then
+// assumed the payload started at tag+5, so perfectly legal short-form
+// descriptors such as `05 05 13 90 56 E5 A0` lost their ASC and HE-AAC
+// streams were decoded as plain AAC-LC.
+// Returns the payload offset (after tag+size) and writes the payload byte
+// count to *dataLen. Returns -1 when the descriptor is absent/truncated.
+static int32_t findMp4Desc(const uint8_t* buf, int32_t len, uint8_t tag,
+                           int32_t* dataLen)
+{
+    if (!buf || !dataLen || len < 2) return -1;
+    *dataLen = 0;
+    for (int32_t i = 0; i < len - 1; ++i) {
+        if (buf[i] != tag) continue;
+        int32_t p = i + 1;
+        uint32_t size = 0;
+        int bytes = 0;
+        bool more = false;
+        while (p < len && bytes < 4) {
+            const uint8_t b = buf[p++];
+            ++bytes;
+            size = (size << 7) | (uint32_t)(b & 0x7Fu);
+            if ((b & 0x80u) == 0) { more = false; break; }
+            more = true;
+        }
+        if (more || bytes == 0) continue;              // truncated / malformed
+        if (size == 0 || size > (uint32_t)(len - p)) continue; // empty / overrun
+        *dataLen = (int32_t)size;
+        return p;                                      // payload starts here
+    }
+    return -1;
+}
+
 int Audio::read_M4A_Header(uint8_t* data, size_t len) {
     bool         atom_struct = false;
     ps_ptr<char> atom_name;
@@ -2377,6 +2417,7 @@ int Audio::read_M4A_Header(uint8_t* data, size_t len) {
     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if (m_controlCounter == M4A_BEGIN) { // init
         memset(&m_m4aHdr, 0, sizeof(audiolib::m4aHdr_t));
+        m4aHdrStallSince = 0; // R215：新连接，头部停摆计时清零
 
         atom_size.big_endian(data, 4);
         atom_name.copy_from(data + 4, 4);
@@ -2863,31 +2904,68 @@ int Audio::read_M4A_Header(uint8_t* data, size_t len) {
     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if (m_controlCounter == M4A_ESDS) {                    // Elementary Stream Descriptor
         ps_ptr<char> esds_buffer;                          // read ESDS content in a buffer
-        esds_buffer.copy_from(data, m_m4aHdr.sizeof_esds); // read ESDS content (without header)
-        // esds_buffer.hex_dump(m_m4aHdr.sizeof_esds);
+        const size_t esdsLen = min(m_m4aHdr.sizeof_esds, len);
+        esds_buffer.copy_from(data, esdsLen);             // read ESDS content (without header)
+        const uint8_t* esds = (const uint8_t*)esds_buffer.get();
+        const int32_t esdsSize = (int32_t)esdsLen;
+        // esds_buffer.hex_dump(esdsLen);
 
-        // search for decoderConfigDescriptor (tag 0x04)
-        int32_t dec_config_descriptor_offset = esds_buffer.special_index_of("\x04\x80\x80\x80", 4, (uint32_t)m_m4aHdr.sizeof_esds);
-        if (dec_config_descriptor_offset > 0) {                                                                     // decoderConfigDescriptor found
-            uint8_t dec_config_descriptor_length = ((uint8_t*)esds_buffer.get())[dec_config_descriptor_offset + 4]; // Length after Tag + 3 Extended Length Bytes
-            m_m4aHdr.objectTypeIndicator = ((uint8_t*)esds_buffer.get())[dec_config_descriptor_offset + 5];         // 0x40 (AAC)
-            m_m4aHdr.streamType = ((uint8_t*)esds_buffer.get())[dec_config_descriptor_offset + 6];                  // 0x05 (Audio)
-            m_m4aHdr.bufferSizeDB = bigEndian((uint8_t*)esds_buffer.get() + dec_config_descriptor_offset + 7, 3);   // 24 bit
-            m_m4aHdr.maxBitrate = bigEndian((uint8_t*)esds_buffer.get() + dec_config_descriptor_offset + 10, 4);    // 32 bit
-            m_m4aHdr.nomBitrate = bigEndian((uint8_t*)esds_buffer.get() + dec_config_descriptor_offset + 14, 4);    // 32 bit
-            // info(*this, Audio::evt_info, "maxBitrate {}, nominalBitrate {}", m_m4aHdr.maxBitrate, m_m4aHdr.nomBitrate);
+        // R209: tag 0x04 DecoderConfigDescriptor. Payload offset/length now
+        // come from the generic expandable-size parser (short + extended).
+        int32_t decConfigLen = 0;
+        int32_t decConfigOff = findMp4Desc(esds, esdsSize, 0x04, &decConfigLen);
+        if (decConfigOff >= 0 && decConfigLen >= 13) {
+            m_m4aHdr.objectTypeIndicator = esds[decConfigOff + 0];      // 0x40 (AAC)
+            m_m4aHdr.streamType          = esds[decConfigOff + 1];      // 0x05 (Audio)
+            m_m4aHdr.bufferSizeDB        = bigEndian((uint8_t*)esds + decConfigOff + 2, 3);  // 24 bit
+            m_m4aHdr.maxBitrate          = bigEndian((uint8_t*)esds + decConfigOff + 5, 4);  // 32 bit
+            m_m4aHdr.nomBitrate          = bigEndian((uint8_t*)esds + decConfigOff + 9, 4);  // 32 bit
+            AUDIO_LOG_DEBUG("DecoderConfigDescriptor @{} len={} objectType=0x{:02X}",
+                            decConfigOff - 1, decConfigLen, m_m4aHdr.objectTypeIndicator);
+        } else {
+            AUDIO_LOG_WARN("No valid DecoderConfigDescriptor found in esds (len={})", esdsSize);
         }
 
-        // search for decoderspecificinfo (tag 0x05)
-        int32_t dec_specific_offset = esds_buffer.special_index_of("\x05\x80\x80\x80", 4, m_m4aHdr.sizeof_esds);
-        if (dec_specific_offset >= 0) {                                                           // decoderSpecificInfo found
-            uint8_t dec_specific_length = ((uint8_t*)esds_buffer.get())[dec_specific_offset + 4]; // Länge nach Tag + 3 Extended Length Bytes
-            AUDIO_LOG_DEBUG("DecoderSpecificInfo found at offset {}, length: {}", dec_specific_offset, dec_specific_length);
+        // R209: tag 0x05 DecoderSpecificInfo is nested inside 0x04; search
+        // there first so a random 0x05 in bitrate bytes cannot be mistaken
+        // for ASC. Global fallback keeps odd/external descriptors working.
+        int32_t ascLen = 0;
+        int32_t ascOff = -1;
+        // DecoderConfigDescriptor payload = 13 fixed bytes (objectType,
+        // streamType, bufferSizeDB[3], maxBitrate[4], avgBitrate[4]); nested
+        // descriptors begin after them. Starting there avoids treating a
+        // random 0x05 inside a bitrate field as ASC.
+        if (decConfigOff >= 0 && decConfigLen > 13) {
+            ascOff = findMp4Desc(esds + decConfigOff + 13, decConfigLen - 13,
+                                 0x05, &ascLen);
+            if (ascOff >= 0) ascOff += decConfigOff + 13;
+        }
+        if (ascOff < 0) {
+            // Global fallback: keep scanning if a hit turns out to be the
+            // streamType byte (0x05) inside the 13-byte DecoderConfig header.
+            int32_t base = 0;
+            while (base < esdsSize) {
+                int32_t n = 0;
+                int32_t rel = findMp4Desc(esds + base, esdsSize - base, 0x05, &n);
+                if (rel < 0) break;
+                int32_t abs = base + rel;
+                if (decConfigOff >= 0 && abs > decConfigOff &&
+                    abs < decConfigOff + 13) {
+                    base = abs + 1;
+                    continue;
+                }
+                ascOff = abs;
+                ascLen = n;
+                break;
+            }
+        }
+        if (ascOff >= 0 && ascLen >= 2) {                              // decoderSpecificInfo found
+            AUDIO_LOG_DEBUG("DecoderSpecificInfo found at offset {}, length: {}", ascOff, ascLen);
 
             // extract decoderSpecificInfo-data
             ps_ptr<char> dec_specific_data;
-            dec_specific_data.alloc(dec_specific_length, "dec_specific_data");
-            memcpy(dec_specific_data.get(), (uint8_t*)esds_buffer.get() + dec_specific_offset + 5, dec_specific_length);
+            dec_specific_data.alloc((size_t)ascLen, "dec_specific_data");
+            memcpy(dec_specific_data.get(), esds + ascOff, (size_t)ascLen);
             m_m4aHdr.aac_profile = (uint8_t)dec_specific_data.get()[0] >> 3;
             if (m_m4aHdr.aac_profile > 4) {
                 AUDIO_LOG_ERROR("unsupported AAC Profile {}", m_m4aHdr.aac_profile);
@@ -2903,7 +2981,7 @@ int Audio::read_M4A_Header(uint8_t* data, size_t len) {
             m_M4A_sampleRate = m_m4aHdr.sample_rate;
             m_M4A_objectType = m_m4aHdr.aac_profile;
             m_M4A_sbr = ascHasSbr((const uint8_t*)dec_specific_data.get(),
-                                  dec_specific_length);
+                                  ascLen);
             // R178: 升为 WARN 以便 /log 直接读到 ASC 前两字节算 AOT（aot = byte0>>3，
             // 5=SBR/HE-AAC v1，29=PS/HE-AAC v2），验证核心层解码是否命中。
             AUDIO_LOG_WARN("DecoderSpecificInfo ASC: 0x{:02X} 0x{:02X} aot={} sbr={}",
@@ -2913,7 +2991,7 @@ int Audio::read_M4A_Header(uint8_t* data, size_t len) {
             // Keep the real AudioSpecificConfig (with the SBR/PS extension):
             // the decoder needs it verbatim, a synthesised 2-byte LC config
             // cannot enable SBR and leaves HE-AAC episodes silent.
-            m_M4A_ascLen = (uint8_t)min((size_t)dec_specific_length, sizeof(m_M4A_asc));
+            m_M4A_ascLen = (uint8_t)min((size_t)ascLen, sizeof(m_M4A_asc));
             memcpy(m_M4A_asc, dec_specific_data.get(), m_M4A_ascLen);
             if (m_M4A_sbr)
                 info(*this, Audio::evt_info, "HE-AAC (SBR/PS) detected");
@@ -2921,10 +2999,9 @@ int Audio::read_M4A_Header(uint8_t* data, size_t len) {
             // 帧里的 fill 元素（SBR/PS 数据）会被解码器忽略——输出半采样率
             // （44.1k→22.05k）的声音，高频略闷，但不会像 SBR 初始化失败那样
             // 整段无声。
-            if (m_M4A_sbr && m_forceAacLcCore && dec_specific_length >= 2)
+            if (m_M4A_sbr && m_forceAacLcCore && ascLen >= 2)
             {
                 const uint8_t *a = (const uint8_t *)dec_specific_data.get();
-                const uint8_t aot = (a[0] >> 3) & 0x1F;
                 const uint8_t sfIdx = (uint8_t)(((a[0] & 0x07) << 1) | (a[1] >> 7));
                 const uint8_t chCfg = (a[1] >> 3) & 0x0F;
                 // 显式分层（aot=5/29）时前一个采样率索引就是核心层；隐式
@@ -2946,12 +3023,12 @@ int Audio::read_M4A_Header(uint8_t* data, size_t len) {
                     // 剥掉 SBR sync extension 只留 2 字节 LC 核心，libfaad 不启用 SBR → 不触发
                     // Channel coupling/PCE 错误风暴 → 不再 panic。代价 44.1k→22.05k 高频略闷。
                     AUDIO_LOG_WARN("R182A strip SBR -> AAC-LC core: fullLen={} core={:02X}{:02X} sfIdx={} {}Hz ch={}",
-                                   dec_specific_length, m_M4A_asc[0], m_M4A_asc[1],
+                                   ascLen, m_M4A_asc[0], m_M4A_asc[1],
                                    sfIdx, rateTab[sfIdx], chCfg);
                 }
             }
         } else {
-            AUDIO_LOG_WARN("No DecoderSpecificInfo found in esds");
+            AUDIO_LOG_WARN("No valid DecoderSpecificInfo found in esds (len={})", esdsSize);
         }
         m_m4aHdr.retvalue += m_m4aHdr.sizeof_esds;
         m_m4aHdr.headerSize += m_m4aHdr.sizeof_esds;
@@ -4652,20 +4729,47 @@ void Audio::processWebFile() {
                 if (m_audioDataStart > 0) { m_pwf.audioHeaderFound = true; }
                 if (!m_audioDataSize) m_audioDataSize = m_audioFileSize;
             }
-            // 整个文件已经读完、没有剩余字节且头仍未完成时，不可能再取得进展。
-            // 立即给出真实状态，不再等 90 秒才报一个笼统的读头超时。
-            if (rangeEnded && m_audioFilePosition >= m_audioFileSize &&
-                m_controlCounter != 100 && InBuff.bufferFilled() == 0) {
-                // R172 第四阶段：非渐进 M4A 的尾部 moov 常带 udta/meta/ilst
-                // （封面 / 歌词等元数据）。走到这里，解码必需信息（esds ASC/SBR、
-                // 时长、stsz、mdat 位置）已全部解析成功，仅元数据状态机没收敛
-                // （本例停在 M4A_META=16）。这些元数据 ats-mini 不消费（B 计划已
-                // 确认），直接视作头部完成、回跳 mdat 起播，不把可播文件误判为坏文件。
-                if (m_codec == CODEC_M4A && !m_m4aHdr.progressive &&
-                    m_M4A_ascLen > 0 && m_m4aHdr.objectTypeIndicator &&
-                    m_m4aHdr.mdat_startPos > 0 && m_m4aHdr.sizeof_mdat > 8) {
-                    AUDIO_LOG_WARN("m4a meta unsettled at EOF ctrl={}, audio header ready -> play from mdat {}",
-                                   (int)m_controlCounter, (unsigned long)m_m4aHdr.mdat_startPos);
+            // R213 / 规则 29（阿龙 2026-12-02 立长期规矩）：音频播放一律跳过封面/元数据。
+            // 只要 m4a 解码必需信息（esds ASC + mdat 位置 + stsz 分帧表）齐全，就立即回跳
+            // mdat 起播——封面不解析、不缓存、不等待。
+            // R215（2026-12-02 21:42）：R213 要求状态机必须已进入 META/ILST/UDTA/CHPL
+            // 才跳，但现场（丑娘娘-1，21:29）ASC 解析成功后状态机停在更早环节，skipCover
+            // 够不着，30 秒无音频被误判「HE-AAC 不支持」。放宽为：ASC+mdat+stsz 三样齐
+            // （解码与 seek 所需全部已知）即回跳，不限卡在哪个状态；stsz 10 秒仍没解析出
+            // 来就放弃 seek 表直接起播（牺牲断点续播精度，保住「能听」）。跳过的依然是
+            // 封面/元数据那一段数据，不是跳过整个节目——mdat 里的正常音频照常播完。
+            // atEof 分支保留：整文件读完仍未完成时按原逻辑兜底。
+            const bool headerInfoReady = m_codec == CODEC_M4A && !m_m4aHdr.progressive &&
+                                         m_M4A_ascLen > 0 && m_m4aHdr.objectTypeIndicator &&
+                                         m_m4aHdr.mdat_startPos > 0 && m_m4aHdr.sizeof_mdat > 8;
+            // stsz 必须已解析，否则回跳时 m_stsz_* 会被写 0，丢失 seek/resume 能力。
+            const bool stszReady = m_m4aHdr.stsz_num_entries > 0 && m_m4aHdr.stsz_table_pos > 0;
+            const bool skipCover = headerInfoReady && stszReady;
+            // R215 停摆计时：ASC 已知但 stsz 迟迟不来（不管卡在哪个状态）就计时。
+            if (!headerInfoReady || stszReady || m_controlCounter == 100) {
+                m4aHdrStallSince = 0;
+            } else if (!m4aHdrStallSince) {
+                m4aHdrStallSince = millis();
+            }
+            const bool stszLate = headerInfoReady && !stszReady && m4aHdrStallSince &&
+                                  (uint32_t)(millis() - m4aHdrStallSince) >= 10000;
+            // R215 诊断：头部阶段每 2 秒打一行状态，远程 /log 直接看到卡在哪一步。
+            static uint32_t m4aHdrDbgAt = 0;
+            if (m_codec == CODEC_M4A && m_controlCounter != 100 &&
+                (uint32_t)(millis() - m4aHdrDbgAt) > 2000) {
+                m4aHdrDbgAt = millis();
+                AUDIO_LOG_WARN("m4a hdr ctrl={} pos={} fill={} seek={} stsz={} asc={}",
+                               (int)m_controlCounter, (unsigned long)m_audioFilePosition,
+                               (int)InBuff.bufferFilled(), (int)(bool)headerSeekPending,
+                               (unsigned)m_m4aHdr.stsz_num_entries, (int)m_M4A_ascLen);
+            }
+            const bool atEof = rangeEnded && m_audioFilePosition >= m_audioFileSize &&
+                               InBuff.bufferFilled() == 0;
+            if (m_controlCounter != 100 && (skipCover || stszLate || atEof)) {
+                if (headerInfoReady) {
+                    AUDIO_LOG_WARN("R215 skipCover={} stszLate={} eof={} ctrl={} -> play from mdat {}",
+                                   (int)skipCover, (int)stszLate, (int)atEof, (int)m_controlCounter,
+                                   (unsigned long)m_m4aHdr.mdat_startPos);
                     if (audioFileSeek(m_m4aHdr.mdat_startPos) >= 0) {
                         InBuff.reset();
                         m_f_allDataReceived = false;
@@ -4673,8 +4777,14 @@ void Audio::processWebFile() {
                         // 与 M4A_MDAT / M4A_AMRDY 分支相同，补齐起播所需字段。
                         m_audioDataStart = m_m4aHdr.mdat_startPos;
                         m_audioDataSize = m_m4aHdr.sizeof_mdat - 8;
-                        m_stsz_numEntries = m_m4aHdr.stsz_num_entries;
-                        m_stsz_position = m_m4aHdr.stsz_table_pos;
+                        if (stszReady) {  // stszLate 兜底时无 seek 表，不写 0
+                            m_stsz_numEntries = m_m4aHdr.stsz_num_entries;
+                            m_stsz_position = m_m4aHdr.stsz_table_pos;
+                        } else {  // stszLate 兜底：清零防残留上一首歌的旧 seek 表
+                            m_stsz_numEntries = 0;
+                            m_stsz_position = 0;
+                            AUDIO_LOG_WARN("R215 no stsz table, resume/seek degraded");
+                        }
                         if (m_audio_file_duration)
                             m_nominal_bitrate = (m_audioDataSize * 8) / m_audio_file_duration;
                         m_controlCounter = M4A_OKAY;
@@ -4685,7 +4795,7 @@ void Audio::processWebFile() {
                     AUDIO_LOG_ERROR("m4a back-to-mdat failed at {}",
                                     (unsigned long)m_m4aHdr.mdat_startPos);
                 }
-                AUDIO_LOG_ERROR("m4a header incomplete at EOF ctrl={} skip={}",
+                AUDIO_LOG_ERROR("m4a header incomplete ctrl={} skip={}",
                                 (int)m_controlCounter, (unsigned long)m_m4aHdr.retvalue);
                 stopSong();
             }
@@ -5365,14 +5475,22 @@ exit: // termination condition
 lastToDo:
     // R172：首段必须确实是我们请求的 0..20479（小文件则到 EOF）。
     // 200 表示服务器忽略 Range，直接按原来的整文件流处理；异常 206 则重发开放 Range。
+    // R211：部分源站（如 Firstory / Goog CDN）忽略 Range 上限，对 `Range: bytes=0-20479`
+    // 回 `206 Content-Range: bytes 0-(total-1)/total`（整文件）。这类响应同样可用：
+    // 206 + rangeStart=0 + rangeEnd 覆盖请求探测段即视为有效首段，保持 range session，
+    // 避免 stop 连接重发后 m_rangeResponseEnd 变 UINT32_MAX、M4A 头部三段定位失效
+    // （现场 b284：`m4a range session disabled status 206` → 长期位0/0 → R206 停播）。
     if (m_f_m4aRangeSession) {
         const uint32_t expectedEnd = (rangeTotal > 0 && rangeTotal <= 20480) ? (uint32_t)rangeTotal - 1 : 20479;
+        const bool fullFileProbe = statusCode == 206 && contentRangeSeen && rangeStart == 0 &&
+                                   rangeTotal > 20480 && rangeEnd >= expectedEnd &&
+                                   rangeEnd == (uint32_t)rangeTotal - 1;
         const bool validProbe = statusCode == 206 && contentRangeSeen && rangeStart == 0 &&
-                                rangeTotal > 0 && rangeEnd == expectedEnd;
+                                rangeTotal > 0 && (rangeEnd == expectedEnd || fullFileProbe);
         if (validProbe) {
             m_rangeResponseEnd = (uint32_t)rangeEnd;
             m_f_acceptRanges = true; // 已用实际 206 验证，不依赖 Accept-Ranges 声明
-            AUDIO_LOG_WARN("m4a range session 0-{} total {}", rangeEnd, rangeTotal);
+            AUDIO_LOG_WARN("m4a range session 0-{} total {} fullFile {}", rangeEnd, rangeTotal, (int)fullFileProbe);
         } else {
             m_f_m4aRangeSession = false;
             m_rangeResponseEnd = UINT32_MAX;
@@ -8443,7 +8561,8 @@ uint64_t Audio::bigEndian(uint8_t* base, uint8_t numBytes, uint8_t shiftLeft) {
 // —————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
 bool Audio::b64encode(const char* source, uint16_t sourceLength, char* dest) {
     size_t size = base64_encode_expected_len(sourceLength) + 1;
-    char*  buffer = (char*)malloc(size);
+    // R220（阿龙长期规矩）：临时缓冲也走 PSRAM，内部堆一点不沾。
+    char*  buffer = (char*)heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (buffer) {
         base64_encodestate _state;
         base64_init_encodestate(&_state);

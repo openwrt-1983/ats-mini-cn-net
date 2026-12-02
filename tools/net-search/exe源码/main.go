@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -62,9 +63,12 @@ const (
 	emSetSel     = 0x00B1 // Edit 消息：设置选中区（配合 emReplaceSel 增量追加）
 	emReplaceSel = 0x00C2 // Edit 消息：替换选中区为新文本（只动末尾，不全量重写）
 	wmSetIcon    = 0x0080
-	wmAppLog     = 0x8001 // 有日志待取（信号，内容走 channel）
-	wmAppDone    = 0x8002 // 搜索完成
-	wmAppStatus  = 0x8003 // 状态更新信号
+	wmPaste      = 0x0302      // Edit 粘贴消息（Ctrl+V 和右键菜单粘贴都会触发）
+	enChange     = 0x0300      // Edit 内容变化通知
+	gwlpWndProc  = ^uintptr(3) // GWLP_WNDPROC = -4 的补码表示
+	wmAppLog     = 0x8001      // 有日志待取（信号，内容走 channel）
+	wmAppDone    = 0x8002      // 搜索完成
+	wmAppStatus  = 0x8003      // 状态更新信号
 
 	iconBig   = 1
 	iconSmall = 0
@@ -141,13 +145,31 @@ var (
 	procGetWindowTextLen = user32.NewProc("GetWindowTextLengthW")
 	procMessageBox       = user32.NewProc("MessageBoxW")
 	procShellExecute     = shell32.NewProc("ShellExecuteW")
+	// 输入框子类化：拦截大文本粘贴（照搬频道转换器 13:40 防卡修复）
+	procGetWindowLongPtr = user32.NewProc("GetWindowLongPtrW")
+	procSetWindowLongPtr = user32.NewProc("SetWindowLongPtrW")
+	procCallWindowProc   = user32.NewProc("CallWindowProcW")
+	procOpenClipboard    = user32.NewProc("OpenClipboard")
+	procCloseClipboard   = user32.NewProc("CloseClipboard")
+	procGetClipboardData = user32.NewProc("GetClipboardData")
+	procGlobalLock       = kernel32.NewProc("GlobalLock")
+	procGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
+	procLstrlenW         = kernel32.NewProc("lstrlenW")
 
 	hInstance syscall.Handle
 	hFont     syscall.Handle
 	controls  = map[int]syscall.Handle{}
 	wndProcCB = syscall.NewCallback(wndProc)
 
-	buildVer = "v1.0"
+	// 输入框子类化：拦截大文本 Ctrl+V/右键粘贴（Win32 Edit 自身粘贴处理平方级耗时）
+	origInputProc uintptr
+	inputProcCB   = syscall.NewCallback(inputWndProc)
+
+	// buildVer 编译时刻时间戳：显示在标题栏，用来确认运行的是不是最新 exe
+	buildVer = "v1725"
+
+	keywordsFull  string // 粘贴的大文本完整内容留这里（输入框只放预览，防卡）
+	keywordsValid bool   // 粘贴后未再手动编辑
 
 	busy       bool
 	reportPath string
@@ -233,8 +255,18 @@ func wndProc(hwnd uintptr, m uint32, wParam, lParam uintptr) uintptr {
 	switch m {
 	case wmCreate:
 		createControls(hwnd)
+		// 子类化关键词输入框：拦截大文本 Ctrl+V/右键粘贴，防止 Edit 控件自身卡死 UI
+		if h, ok := controls[idKeywords]; ok {
+			prev, _, _ := procGetWindowLongPtr.Call(uintptr(h), gwlpWndProc)
+			origInputProc = prev
+			procSetWindowLongPtr.Call(uintptr(h), gwlpWndProc, inputProcCB)
+		}
 		return 0
 	case wmCommand:
+		// 用户手动改了关键词框：内存里的完整粘贴内容作废，以输入框当前内容为准
+		if int((wParam>>16)&0xffff) == enChange && int(wParam&0xffff) == idKeywords {
+			keywordsValid = false
+		}
 		id := int(wParam & 0xffff)
 		if int((wParam>>16)&0xffff) == bnClicked {
 			handleClick(hwnd, id)
@@ -399,6 +431,8 @@ func handleClick(hwnd uintptr, id int) {
 			setText(h, "")
 			logBytes = 0
 		}
+		keywordsFull = ""
+		keywordsValid = false
 	case idOpen:
 		if reportPath != "" {
 			openWithShell(reportPath)
@@ -407,7 +441,11 @@ func handleClick(hwnd uintptr, id int) {
 		if busy {
 			return
 		}
+		// 粘贴大文本时用内存里的完整内容；用户手动改过则用输入框当前内容
 		kw := getText(controls[idKeywords])
+		if keywordsValid && keywordsFull != "" {
+			kw = keywordsFull
+		}
 		if strings.TrimSpace(strings.ReplaceAll(kw, "\r\n", "\n")) == "" {
 			messageBox("请先输入至少一个关键词")
 			return
@@ -582,6 +620,50 @@ func openWithShell(path string) {
 	p, _ := syscall.UTF16PtrFromString(path)
 	op, _ := syscall.UTF16PtrFromString("open")
 	procShellExecute.Call(0, uintptr(unsafe.Pointer(op)), uintptr(unsafe.Pointer(p)), 0, 0, swShow)
+}
+
+// getClipboardText 读取剪贴板 Unicode 文本（拦截粘贴用）。
+func getClipboardText() string {
+	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
+		return ""
+	}
+	defer procCloseClipboard.Call()
+	h, _, _ := procGetClipboardData.Call(13) // CF_UNICODETEXT
+	if h == 0 {
+		return ""
+	}
+	p, _, _ := procGlobalLock.Call(h)
+	if p == 0 {
+		return ""
+	}
+	defer procGlobalUnlock.Call(h)
+	n, _, _ := procLstrlenW.Call(p)
+	if n == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(p)), int(n)+1))
+}
+
+// inputWndProc 关键词输入框的子类过程：大于 16KB 的粘贴改走“完整内容留内存 +
+// 输入框只放预览”的防卡通道，直接吞掉消息不让 Edit 控件自己粘（那会卡主线程）。
+func inputWndProc(h uintptr, m uint32, w, l uintptr) uintptr {
+	if m == wmPaste {
+		txt := getClipboardText()
+		if len(txt) > 16*1024 {
+			if len(txt) > 2*1024*1024 {
+				setStatus("剪贴板内容过大（超过 2MB），已拒绝粘贴以防卡死。")
+				return 0
+			}
+			keywordsFull = txt
+			// setText 会触发 EN_CHANGE 清掉 keywordsValid，所以之后置回
+			setText(syscall.Handle(h), clipUTF8(txt))
+			keywordsValid = true
+			setStatus(fmt.Sprintf("已粘贴大文本（%d 字节）：完整内容参与搜索，输入框仅显示预览。", len(txt)))
+			return 0
+		}
+	}
+	r, _, _ := procCallWindowProc.Call(origInputProc, h, uintptr(m), w, l)
+	return r
 }
 
 func messageBox(text string) {

@@ -166,7 +166,7 @@ var (
 	inputProcCB   = syscall.NewCallback(inputWndProc)
 
 	// buildVer 编译时刻时间戳：显示在标题栏，用来确认运行的是不是最新 exe
-	buildVer = "v1736"
+	buildVer = "v1743"
 
 	keywordsFull  string // 粘贴的大文本完整内容留这里（输入框只放预览，防卡）
 	keywordsValid bool   // 粘贴后未再手动编辑
@@ -243,7 +243,9 @@ func main() {
 	var m msg
 	for {
 		r, _, _ := procGetMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
-		if r == 0 {
+		// GetMessage 返回 -1 表示出错、0 表示 WM_QUIT；用 uintptr 接收时 -1 是个巨大值，
+		// 必须转成 int32 判断，否则出错时会陷入忙循环，窗口看起来像“未响应”。
+		if int32(r) <= 0 {
 			break
 		}
 		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
@@ -273,8 +275,10 @@ func wndProc(hwnd uintptr, m uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case wmAppLog:
-		// UI 线程：把 channel 里所有日志取出来追加
-		for {
+		// UI 线程：把 channel 里的日志取出来追加。
+		// 加上限：极端情况下后台短时间内塞入大量日志，若不限次取空会把 UI 线程
+		// 长时间占在这里（窗口看起来“未响应”）。超过上限就再投递一条消息续处理。
+		for i := 0; i < 32; i++ {
 			select {
 			case s := <-logCh:
 				appendLog(s)
@@ -282,6 +286,10 @@ func wndProc(hwnd uintptr, m uint32, wParam, lParam uintptr) uintptr {
 				return 0
 			}
 		}
+		if len(logCh) > 0 {
+			procPostMessage.Call(hwnd, wmAppLog, 0, 0)
+		}
+		return 0
 	case wmAppStatus:
 		for {
 			select {
@@ -387,41 +395,70 @@ func setStatus(s string) {
 	}
 }
 
-// clipUTF8 按 UTF-8 字符边界截断到 maxLogBytes，避免截出半个汉字（照搬频道转换器 previewOf）。
-func clipUTF8(s string) string {
-	if len(s) <= maxLogBytes {
+// maxSingleLog 单条日志进入日志框前的上限。Win32 Edit 的 EM_REPLACESEL
+// 一次塞入越小越快，8KB 是毫秒级；爬虫输出再大也只显示尾部这段。
+const maxSingleLog = 8 * 1024
+
+// clipUTF8 把字符串按 UTF-8 字符边界截到不超过 limit 字节，保留尾部最新内容。
+// 关键修复：返回值严格 ≤ limit（提示前缀算在 limit 内）。旧版返回“提示+32KB”，
+// 长度反而超上限，使 logBytes 永远超阈值、每条日志都触发全量重写——正是未响应根源。
+func clipUTF8(s string, limit int) string {
+	if len(s) <= limit {
 		return s
 	}
-	cut := s[len(s)-maxLogBytes:] // 保留尾部最新内容
+	const prefix = "…（日志过长，仅显示最新部分）\r\n"
+	if limit <= len(prefix) {
+		return s[len(s)-limit:]
+	}
+	cut := s[len(s)-(limit-len(prefix)):]
 	for len(cut) > 0 && !utf8.RuneStart(cut[0]) {
 		cut = cut[1:]
 	}
-	return "……（日志过长，仅显示最新部分）\r\n" + cut
+	return prefix + cut
 }
 
-// appendLog 增量追加日志，绝不 getText+setText 全量重写——
-// 那是频道转换器踩过的坑：Win32 Edit 塞文字接近平方级，日志越长越卡，最终“未响应”。
+// previewHead 保留头部（关键词从第一行开始），严格 ≤ limit，按 UTF-8 边界。
+func previewHead(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	const suffix = "\r\n…（词太多，框内仅显示预览；搜索使用完整内容）"
+	if limit <= len(suffix) {
+		return s[:limit]
+	}
+	cut := s[:limit-len(suffix)]
+	for len(cut) > 0 && !utf8.RuneStart(cut[len(cut)-1]) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut + suffix
+}
+
+// appendIncremental 把文本增量追加到 Edit 末尾（O(1)，不重写已有内容）。
+func appendIncremental(h syscall.Handle, s string) {
+	procSendMessage.Call(uintptr(h), emSetSel, ^uintptr(0), ^uintptr(0))
+	p, _ := syscall.UTF16PtrFromString(s)
+	procSendMessage.Call(uintptr(h), emReplaceSel, 0, uintptr(unsafe.Pointer(p)))
+}
+
+// appendLog 增量追加日志。
+// 旧写法超限后 getText+clipUTF8+setText 全量重写整个文本框：clipUTF8 返回值超上限，
+// 导致 logBytes 永远超阈值、每条日志都全量重写，日志一多 UI 线程被堵成“未响应”。
+// 新写法：超限只做 setText("") 清空（O(1)），再增量写入截断后的最新一条。
 func appendLog(s string) {
 	h, ok := controls[idLog]
 	if !ok {
 		return
 	}
-	s = clipUTF8(s)
+	s = clipUTF8(s, maxSingleLog)
 	if s == "" {
 		return
 	}
 	if logBytes+len(s) > maxLogBytes {
-		// 累计超限：一次性重建为尾部内容（低频，不会持续卡住）
-		prev := getText(h) + "\r\n" + s
-		setText(h, clipUTF8(prev))
-		logBytes = len(getText(h))
-	} else {
-		// 常规：把光标移到末尾，只替换末尾选中区（O(1)，不重写整个文本框）
-		procSendMessage.Call(uintptr(h), emSetSel, ^uintptr(0), ^uintptr(0))
-		p, _ := syscall.UTF16PtrFromString(s)
-		procSendMessage.Call(uintptr(h), emReplaceSel, 0, uintptr(unsafe.Pointer(p)))
-		logBytes += len(s)
+		setText(h, "") // 清空是 O(1)，不产生平方级耗时
+		logBytes = 0
 	}
+	appendIncremental(h, s)
+	logBytes += len(s)
 }
 
 func handleClick(hwnd uintptr, id int) {
@@ -575,11 +612,9 @@ func runCrawler(hwnd uintptr, keywords, mode, limit, proxy string) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
 	combined, exErr := cmd.CombinedOutput()
 	if len(combined) > 0 {
-		// 源头截断：爬虫输出可能很大，限制进入 UI 消息通道的体积
-		out := string(combined)
-		if len(out) > maxLogBytes {
-			out = "...(爬虫输出过长，日志框仅显示最新部分)...\r\n" + out[len(out)-maxLogBytes:]
-		}
+		// 源头截断：爬虫输出可能很大，限制进入 UI 消息通道的体积。
+		// 用 clipUTF8 保证按字符边界截断且严格 ≤ 上限（旧版手写拼接会超上限）。
+		out := clipUTF8(string(combined), maxSingleLog)
 		logCh <- out
 		notifyLog()
 	}
@@ -657,8 +692,10 @@ func inputWndProc(h uintptr, m uint32, w, l uintptr) uintptr {
 				return 0
 			}
 			keywordsFull = txt
-			// setText 会触发 EN_CHANGE 清掉 keywordsValid，所以之后置回
-			setText(syscall.Handle(h), clipUTF8(txt))
+			// setText 会触发 EN_CHANGE 清掉 keywordsValid，所以之后置回。
+			// 用 previewHead 严格截断到 8KB（关键词从第一行开始，保留头部），
+			// 不再把超长文本整段塞进 Edit 控件导致 UI 卡死。
+			setText(syscall.Handle(h), previewHead(txt, maxSingleLog))
 			keywordsValid = true
 			setStatus(fmt.Sprintf("已粘贴大文本（%d 字节）：完整内容参与搜索，输入框仅显示预览。", len(txt)))
 			return 0

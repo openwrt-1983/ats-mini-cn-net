@@ -18,10 +18,11 @@
   python3 crawler.py -f keywords.txt --mode podcast -o my_report
 
 输出（默认写到 ./output/）：
-  report.html   自包含静态报告：筛选、电台直接播放、播客 RSS 链接
-  report.txt    纯文本清单：记事本直接看（标题/链接/RSS/作者/简介）
-  report.json   原始数据
-  report.csv    Excel 可打开的表格
+  report-网络电台.txt  电台专用清单（只有电台）
+  report-播客.txt      播客专用清单（只有播客，带 RSS 订阅地址）
+  report.txt           两者合并的清单
+  report.html          自包含报告：分区标题、筛选、电台播放、播客 RSS
+  report.json / report.csv  原始数据 / Excel 表格
 
 零第三方依赖，仅 Python 标准库。
 """
@@ -286,60 +287,80 @@ def write_json_csv(items, outdir):
     return jpath, cpath
 
 
-def write_txt(items, outdir, desc):
-    """导出纯文本清单：只分「电台 / 播客」两组，带 RSS 地址。
-    utf-8-sig 带 BOM，Windows 记事本双击不乱码。"""
-    path = os.path.join(outdir, "report.txt")
-    kind_name = {"radio": "电台", "podcast": "播客"}
+KIND_NAME = {"radio": "网络电台", "podcast": "播客"}
+
+
+def _group_by_kind(items):
     groups = {}
     for it in items:
         groups.setdefault(it.get("kind", "radio"), []).append(it)
+    return groups
 
+
+def _txt_group_lines(kind, group):
+    """单个类别的正文行（不含总标题），电台/播客两种文件共用。"""
     lines = []
-    lines.append("=" * 64)
-    lines.append("全网搜索 · 电台与播客")
-    lines.append(desc)
-    lines.append("共 %d 条结果（电台 %d ｜ 播客 %d）" % (
-        len(items), len(groups.get("radio", [])), len(groups.get("podcast", []))))
-    lines.append("=" * 64)
-    lines.append("")
+    lines.append("【%s】 %d 条" % (KIND_NAME.get(kind, kind), len(group)))
+    lines.append("-" * 64)
+    for i, it in enumerate(group, 1):
+        meta = it.get("meta", {})
+        snippet = re.sub(r"\s+", " ", it.get("snippet", "") or "").strip()
+        lines.append("%d. %s" % (i, it.get("title", "")))
+        lines.append("   链接: %s" % it.get("url", ""))
+        if kind == "podcast" and meta.get("feed"):
+            lines.append("   RSS : %s" % meta["feed"])
+        info = "   来源: %s" % it.get("source", "")
+        if kind == "radio":
+            if meta.get("country"):
+                info += " ｜ 国家: %s" % meta["country"]
+            if meta.get("codec"):
+                info += " ｜ 格式: %s" % meta["codec"]
+        else:
+            if meta.get("author"):
+                info += " ｜ 作者: %s" % meta["author"]
+            if meta.get("category"):
+                info += " ｜ 分类: %s" % meta["category"]
+            if meta.get("episodes"):
+                info += " ｜ 集数: %s" % meta["episodes"]
+        lines.append(info)
+        if snippet:
+            lines.append("   简介: %s" % snippet)
+        lines.append("")
+    return lines
+
+
+def write_txt(items, outdir, desc):
+    """合并清单 report.txt：电台和播客两大组。utf-8-sig 带 BOM，记事本不乱码。"""
+    path = os.path.join(outdir, "report.txt")
+    groups = _group_by_kind(items)
+    lines = ["=" * 64, "全网搜索 · 电台与播客", desc,
+             "共 %d 条结果（网络电台 %d ｜ 播客 %d）" % (
+                 len(items), len(groups.get("radio", [])), len(groups.get("podcast", []))),
+             "=" * 64, ""]
     for kind in ("radio", "podcast"):
         group = groups.get(kind, [])
-        if not group:
-            continue
-        lines.append("【%s】 %d 条" % (kind_name.get(kind, kind), len(group)))
-        lines.append("-" * 64)
-        for i, it in enumerate(group, 1):
-            meta = it.get("meta", {})
-            title = it.get("title", "")
-            url = it.get("url", "")
-            snippet = re.sub(r"\s+", " ", it.get("snippet", "") or "").strip()
-            lines.append("%d. %s" % (i, title))
-            lines.append("   链接: %s" % url)
-            if kind == "podcast" and meta.get("feed"):
-                lines.append("   RSS : %s" % meta["feed"])
-            info = "   来源: %s" % it.get("source", "")
-            if kind == "radio":
-                if meta.get("country"):
-                    info += " ｜ 国家: %s" % meta["country"]
-                if meta.get("codec"):
-                    info += " ｜ 格式: %s" % meta["codec"]
-            else:
-                if meta.get("author"):
-                    info += " ｜ 作者: %s" % meta["author"]
-                if meta.get("category"):
-                    info += " ｜ 分类: %s" % meta["category"]
-                if meta.get("episodes"):
-                    info += " ｜ 集数: %s" % meta["episodes"]
-            lines.append(info)
-            if snippet:
-                lines.append("   简介: %s" % snippet)
+        if group:
+            lines += _txt_group_lines(kind, group)
             lines.append("")
-        lines.append("")
-
     with open(path, "w", encoding="utf-8-sig") as f:
         f.write("\n".join(lines))
     return path
+
+
+def write_split_txt(items, outdir, desc):
+    """按类别拆成两个独立文件，文件名直接写明类别，一眼分清哪个是哪个。"""
+    groups = _group_by_kind(items)
+    paths = {}
+    for kind, fname in (("radio", "report-网络电台.txt"), ("podcast", "report-播客.txt")):
+        group = groups.get(kind, [])
+        lines = ["=" * 64, "全网搜索 · %s" % KIND_NAME[kind], desc,
+                 "共 %d 条" % len(group), "=" * 64, ""]
+        lines += _txt_group_lines(kind, group)
+        p = os.path.join(outdir, fname)
+        with open(p, "w", encoding="utf-8-sig") as f:
+            f.write("\n".join(lines))
+        paths[kind] = p
+    return paths
 
 
 HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -359,6 +380,7 @@ input[type=text]:focus{border-color:var(--brand);box-shadow:0 0 0 3px var(--soft
 .tab{font-size:13px;padding:8px 13px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--sub);cursor:pointer}
 .tab.active{background:var(--soft);color:var(--brand);border-color:var(--brand)}
 .stat{font-size:12px;color:var(--sub);margin:6px 0 14px}
+.grouphead{font-size:15px;font-weight:700;color:var(--brand);background:var(--soft);border-radius:8px;padding:9px 12px;margin:16px 0 8px}
 .item{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:12px 15px;margin-bottom:9px}
 .item a.title{font-size:15px;font-weight:600;color:var(--brand);text-decoration:none;line-height:1.45}
 .item a.title:hover{text-decoration:underline}
@@ -389,10 +411,17 @@ function render(){
     const hay=(it.title||'')+' '+it.url+' '+(it.source||'')+' '+(it.snippet||'')+' '+((it.meta&&it.meta.feed)||'');
     return hay.toLowerCase().includes(q.toLowerCase());
   });
+  rows.sort((a,b)=>(a.kind==='radio'?0:1)-(b.kind==='radio'?0:1));
   $('stat').textContent='共 '+DATA.length+' 条，当前显示 '+rows.length+' 条（电台来自 Radio Browser，播客来自 Apple Podcasts）';
   const box=$('list');box.innerHTML='';
   if(!rows.length){box.innerHTML='<div class="item">没有匹配的结果。</div>';return;}
+  let lastKind='';
   rows.forEach(it=>{
+    if(kind==='all' && it.kind!==lastKind){
+      const h=document.createElement('div');h.className='grouphead';
+      h.textContent = it.kind==='radio' ? '◆ 网络电台（Radio Browser · 可直接播放）' : '◆ 播客节目（Apple Podcasts · 下方为 RSS 订阅地址）';
+      box.appendChild(h);lastKind=it.kind;
+    }
     const div=document.createElement('div');div.className='item';
     const title=it.title||'(无标题)';
     const m=it.meta||{};
@@ -478,7 +507,10 @@ def crawl(kwargs):
         ", ".join(kwargs.keywords) or "默认", datetime.now().strftime("%Y-%m-%d %H:%M:%S"), proxy or "直连")
     h = write_html(items, kwargs.outdir, desc)
     t = write_txt(items, kwargs.outdir, desc)
+    split = write_split_txt(items, kwargs.outdir, desc)
     print("\n[完成] 共 %d 条结果" % len(items))
+    print("  网络电台清单 -> %s" % split["radio"])
+    print("  播客清单     -> %s" % split["podcast"])
     for p in (t, h, j, c):
         print("  -> %s" % p)
     return items

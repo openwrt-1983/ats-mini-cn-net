@@ -81,19 +81,25 @@ const (
 
 // 控件 ID
 const (
-	idKeywords = 1001
-	idMode     = 1002
-	idProxy    = 1003
-	idLimit    = 1004
-	idStart    = 1005
-	idOpen     = 1006
-	idLog      = 1007
-	idStatus   = 1008
-	idClear    = 1009
-	idOpenTxt  = 1010
+	idKeywords       = 1001
+	idMode           = 1002
+	idProxy          = 1003
+	idLimit          = 1004
+	idStart          = 1005
+	idOpen           = 1006
+	idLog            = 1007
+	idStatus         = 1008
+	idClear          = 1009
+	idOpenTxt        = 1010
+	idOpenRadioTxt   = 1011
+	idOpenPodcastTxt = 1012
 )
 
-var reportTxtPath string // report.txt 路径（搜索完成后设置）
+var (
+	reportTxtPath        string // report.txt 合并清单
+	reportRadioTxtPath   string // report-网络电台.txt
+	reportPodcastTxtPath string // report-播客.txt
+)
 
 type wndClassEx struct {
 	CbSize        uint32
@@ -170,7 +176,7 @@ var (
 	inputProcCB   = syscall.NewCallback(inputWndProc)
 
 	// buildVer 编译时刻时间戳：显示在标题栏，用来确认运行的是不是最新 exe
-	buildVer = "v1748"
+	buildVer = "v1749"
 
 	keywordsFull  string // 粘贴的大文本完整内容留这里（输入框只放预览，防卡）
 	keywordsValid bool   // 粘贴后未再手动编辑
@@ -314,7 +320,10 @@ func wndProc(hwnd uintptr, m uint32, wParam, lParam uintptr) uintptr {
 		if h, ok := controls[idOpen]; ok && reportPath != "" {
 			procEnableWindow.Call(uintptr(h), 1)
 		}
-		if h, ok := controls[idOpenTxt]; ok && reportTxtPath != "" {
+		if h, ok := controls[idOpenRadioTxt]; ok && reportRadioTxtPath != "" {
+			procEnableWindow.Call(uintptr(h), 1)
+		}
+		if h, ok := controls[idOpenPodcastTxt]; ok && reportPodcastTxtPath != "" {
 			procEnableWindow.Call(uintptr(h), 1)
 		}
 		return 0
@@ -372,18 +381,22 @@ func createControls(parent uintptr) {
 	addStatic(parent, "代理(留空=跟随系统)：", 462, 122, 150, 22, 0)
 	addEdit(parent, "", idProxy, 614, 118, 136, 24, false, false)
 
-	addButton(parent, "开始搜索", idStart, 14, 154, 120, 34)
-	addButton(parent, "打开报告", idOpen, 140, 154, 96, 34)
-	addButton(parent, "打开TXT", idOpenTxt, 242, 154, 92, 34)
-	addButton(parent, "清空日志", idClear, 340, 154, 92, 34)
-	addStatic(parent, "状态：就绪", 442, 160, 308, 24, idStatus)
+	addButton(parent, "开始搜索", idStart, 14, 154, 112, 34)
+	addButton(parent, "打开报告", idOpen, 132, 154, 88, 34)
+	addButton(parent, "电台TXT", idOpenRadioTxt, 226, 154, 88, 34)
+	addButton(parent, "播客TXT", idOpenPodcastTxt, 320, 154, 88, 34)
+	addButton(parent, "清空日志", idClear, 414, 154, 88, 34)
+	addStatic(parent, "状态：就绪", 508, 160, 242, 24, idStatus)
 
 	addStatic(parent, "运行日志：", 14, 198, 200, 22, 0)
 	addEdit(parent, "", idLog, 14, 220, 736, 320, true, true)
 	if h, ok := controls[idOpen]; ok {
 		procEnableWindow.Call(uintptr(h), 0)
 	}
-	if h, ok := controls[idOpenTxt]; ok {
+	if h, ok := controls[idOpenRadioTxt]; ok {
+		procEnableWindow.Call(uintptr(h), 0)
+	}
+	if h, ok := controls[idOpenPodcastTxt]; ok {
 		procEnableWindow.Call(uintptr(h), 0)
 	}
 }
@@ -485,6 +498,8 @@ func handleClick(hwnd uintptr, id int) {
 		keywordsFull = ""
 		keywordsValid = false
 		reportTxtPath = ""
+		reportRadioTxtPath = ""
+		reportPodcastTxtPath = ""
 	case idOpen:
 		if reportPath != "" {
 			openWithShell(reportPath)
@@ -492,6 +507,14 @@ func handleClick(hwnd uintptr, id int) {
 	case idOpenTxt:
 		if reportTxtPath != "" {
 			openWithShell(reportTxtPath)
+		}
+	case idOpenRadioTxt:
+		if reportRadioTxtPath != "" {
+			openWithShell(reportRadioTxtPath)
+		}
+	case idOpenPodcastTxt:
+		if reportPodcastTxtPath != "" {
+			openWithShell(reportPodcastTxtPath)
 		}
 	case idStart:
 		if busy {
@@ -518,13 +541,18 @@ func handleClick(hwnd uintptr, id int) {
 		busy = true
 		reportPath = ""
 		reportTxtPath = ""
+		reportRadioTxtPath = ""
+		reportPodcastTxtPath = ""
 		if h, ok := controls[idStart]; ok {
 			procEnableWindow.Call(uintptr(h), 0)
 		}
 		if h, ok := controls[idOpen]; ok {
 			procEnableWindow.Call(uintptr(h), 0)
 		}
-		if h, ok := controls[idOpenTxt]; ok {
+		if h, ok := controls[idOpenRadioTxt]; ok {
+			procEnableWindow.Call(uintptr(h), 0)
+		}
+		if h, ok := controls[idOpenPodcastTxt]; ok {
 			procEnableWindow.Call(uintptr(h), 0)
 		}
 		setStatus("搜索中…")
@@ -658,6 +686,8 @@ func runCrawler(hwnd uintptr, keywords, mode, limit, proxy string) {
 
 	rp := filepath.Join(outDir, "report.html")
 	rt := filepath.Join(outDir, "report.txt")
+	rr := filepath.Join(outDir, "report-网络电台.txt")
+	rtp := filepath.Join(outDir, "report-播客.txt")
 	if _, err := os.Stat(rp); err == nil {
 		reportPath = rp
 		statusCh <- "完成：报告已生成"
@@ -667,7 +697,15 @@ func runCrawler(hwnd uintptr, keywords, mode, limit, proxy string) {
 	}
 	if _, err := os.Stat(rt); err == nil {
 		reportTxtPath = rt
-		logCh <- "TXT 清单：" + rt
+		logCh <- "合并清单：" + rt
+	}
+	if _, err := os.Stat(rr); err == nil {
+		reportRadioTxtPath = rr
+		logCh <- "网络电台清单：" + rr
+	}
+	if _, err := os.Stat(rtp); err == nil {
+		reportPodcastTxtPath = rtp
+		logCh <- "播客清单：" + rtp
 	}
 	notifyStatus()
 	notifyLog()

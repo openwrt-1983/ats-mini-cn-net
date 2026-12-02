@@ -1,0 +1,50 @@
+# Emacs
+*~
+.\#*
+\.\#.+
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Diff/Merge
+*.orig
+*.rej
+
+# Mac
+.DS_Store
+
+# Project
+build/
+out/
+dist/
+
+# Font generator source font (download separately, see README)
+tools/NotoSansCJKsc-Light.otf
+
+# Local build trees (per-variant)
+build_8M/
+build_16M/
+out_staging/
+
+# Local-only artifacts: device log capture, build log, source backups, agent tooling
+device_log_capture.txt
+build.log
+backup_*/
+backup_*.tar.gz
+.agents/
+
+# Local Python venv used by the docs/release helpers
+.venv/
+
+# Stream captures and router backups taken while debugging (not source)
+captures/
+
+# Working notes kept on the bench machine only
+实时会话记录.md
+
+# Local source backups / compiled images / streaming runtime state (not source)
+*.bak-*
+*.bak-old-format
+/tools/.stream/
+/ats-mini_*.bin

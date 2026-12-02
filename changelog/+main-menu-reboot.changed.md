@@ -1,0 +1,1 @@
+The radio's 软重启 entry moved out of the 设置 list into the main menu, directly below 设置, so it is reachable without scrolling to the bottom of the settings page. It opens the same confirmation sheet as before (default on 取消, 5 s countdown). The 设置 page no longer has the item.

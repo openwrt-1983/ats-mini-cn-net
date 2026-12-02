@@ -1,0 +1,1 @@
+The local 440 Hz test tone ("测试声音（本机）", /nettest.wav) was removed; the file older builds generated is deleted from LittleFS on boot, freeing about 32 KB. Wiring is checked with an ordinary network station instead.

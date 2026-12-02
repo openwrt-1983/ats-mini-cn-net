@@ -1,0 +1,1 @@
+Opening the settings sheet (long press on the knob) and choosing 播放界面 now always shows the now-playing page again. Before, after playing a file from 坚果云 / Samba, the protocol's connection list stayed in front of the player page and the entry looked dead. The connection list is now closed when the player page is opened and whenever the network-play desktop is reset.

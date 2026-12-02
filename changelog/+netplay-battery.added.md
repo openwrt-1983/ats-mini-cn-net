@@ -1,0 +1,1 @@
+The 网络播放 desktop's left box now has a battery strip at the bottom, as wide as the box: the nine-step battery gauge on the left and the charge percentage on the right. While USB is connected the gauge shows the charging bolt and the percentage stays at the last real cell reading. The source rows moved up slightly to make room.

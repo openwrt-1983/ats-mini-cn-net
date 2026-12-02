@@ -1,0 +1,1 @@
+The first-boot provisioning screen now services the web and WiFi state machines while it waits for the encoder click, so restoring a configuration from the AP web page no longer fails with "设备忙" (the restore is applied and the device restarts as usual).

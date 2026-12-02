@@ -1,0 +1,3 @@
+M4A files encoded as HE-AAC no longer stutter while MP3 playback stays as it was. Two causes were addressed: the I2S DMA ring grew from 8 to 12 descriptors (about 69 ms of audio instead of 46 ms, only when 24 kB of contiguous internal RAM is available, otherwise it falls back to 8), and the scrolling-title animation that used to request a full 200 ms screen redraw on every loop pass is now limited to 8 frames per second, so the HE-AAC decoder is no longer starved.
+
+If some M4A files still hiccup after this, the fallback plan (documented as R142) is to let the decoder output downsampled SBR at 22.05 kHz, which roughly halves the decoding cost at the expense of high-frequency detail.

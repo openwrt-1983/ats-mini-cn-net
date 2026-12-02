@@ -1,0 +1,1 @@
+While a station is retried after a click (weak or missing network) the 网络收音机 header keeps the rotating strip and its address page now reads "IP/重新连接..." (or "无 IP/重新连接..." when Wi-Fi is down) instead of the old "连接中…剩 N 次" text, so a retry is never mistaken for an error.

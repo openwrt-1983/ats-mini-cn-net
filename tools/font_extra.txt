@@ -1,0 +1,5 @@
+# 电台名等运行时数据里的“二级字”：不在 GB2312 一级常用字表、也不在源码字符串里，
+# 所以 gen_font.py 默认扫不到，屏幕上会显示成空白。这里列出来让它一并打进字体。
+# 新增电台名出现空白字时，把那个字加到这里，然后重新生成：
+#   python3 tools/gen_font.py --font tools/NotoSansCJKsc-Light.otf --output ats-mini --extra-chars tools/font_extra.txt
+亞亳寶岷島崂旌暨朐東梓棣泸滕漯澧濉濮無盱眙睢籁綦総線聞聲蕲衛衢視诏邳郏阆颍魅

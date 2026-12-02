@@ -1,0 +1,1 @@
+Fix non-progressive M4A podcasts with large metadata (cover art / lyrics) being rejected as "unable to decode" when the header had already been parsed and only the trailing ilst/meta atoms had not converged.

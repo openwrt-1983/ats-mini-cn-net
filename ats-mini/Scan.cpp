@@ -1,0 +1,200 @@
+#include "Common.h"
+#include "Draw.h"
+#include "Utils.h"
+#include "Menu.h"
+
+// Tuning delays after rx.setFrequency()
+#define TUNE_DELAY_DEFAULT 30
+#define TUNE_DELAY_FM      60
+#define TUNE_DELAY_AM_SSB  80
+
+#define SCAN_POLL_TIME    10 // Tuning status polling interval (msecs)
+#define SCAN_SETTLE_MS    20 // Let RSSI/SNR settle after the tuner locks
+#define SCAN_POINTS      200 // Number of frequencies to scan
+
+#define SCAN_OFF    0   // Scanner off, no data
+#define SCAN_RUN    1   // Scanner running
+#define SCAN_DONE   2   // Scanner done, valid data in scanData[]
+
+struct ScanPoint
+{
+  uint8_t rssi;
+  uint8_t snr;
+};
+
+static ScanPoint *scanData = nullptr;
+
+static uint32_t scanTime = millis();
+static uint32_t scanTunedAt = 0; // when the tuner was last retuned (settle gate)
+static uint8_t  scanStatus = SCAN_OFF;
+
+static uint32_t scanStartFreq; // Hz
+static uint32_t scanStep;      // Hz
+static uint16_t scanCount;
+static uint8_t  scanMinRSSI;
+static uint8_t  scanMaxRSSI;
+static uint8_t  scanMinSNR;
+static uint8_t  scanMaxSNR;
+
+static inline uint8_t min(uint8_t a, uint8_t b) { return(a<b? a:b); }
+static inline uint8_t max(uint8_t a, uint8_t b) { return(a>b? a:b); }
+
+float scanGetRSSI(uint32_t freq)
+{
+  // Input frequency must be in range of existing data
+  if((scanStatus!=SCAN_DONE) || (freq<scanStartFreq) || ((freq-scanStartFreq)/scanStep>=scanCount))
+    return(0.0);
+
+  uint8_t result = scanData[(freq - scanStartFreq) / scanStep].rssi;
+  return((result - scanMinRSSI) / (float)(scanMaxRSSI - scanMinRSSI + 1));
+}
+
+float scanGetSNR(uint32_t freq)
+{
+  // Input frequency must be in range of existing data
+  if((scanStatus!=SCAN_DONE) || (freq<scanStartFreq) || ((freq-scanStartFreq)/scanStep>=scanCount))
+    return(0.0);
+
+  uint8_t result = scanData[(freq - scanStartFreq) / scanStep].snr;
+  return((result - scanMinSNR) / (float)(scanMaxSNR - scanMinSNR + 1));
+}
+
+static void scanInit(uint32_t centerFreq, uint32_t step)
+{
+  scanCount   = 0;
+  scanMinRSSI = 255;
+  scanMaxRSSI = 0;
+  scanMinSNR  = 255;
+  scanMaxSNR  = 0;
+  scanStatus  = SCAN_RUN;
+  scanTime    = millis();
+  scanTunedAt = 0;
+
+  // 全波段扫频: cover the whole current band with SCAN_POINTS samples instead
+  // of a 200-step window around the tuned frequency. The step is widened to a
+  // whole multiple of the tuning step, so every spectrum tick still maps
+  // exactly onto a sample (the bars line up with the frequency scale).
+  const Band *band = getCurrentBand();
+  int64_t span = (int64_t)band->maximumFreq - band->minimumFreq;
+  int64_t mult = (span + (int64_t)step * SCAN_POINTS - 1) /
+                 ((int64_t)step * SCAN_POINTS);
+  if(mult < 1) mult = 1;
+  scanStep = step * mult;
+  scanStartFreq = band->minimumFreq;
+  (void)centerFreq;                // full-band scan starts at the band edge
+
+  // Clear scan data
+  memset(scanData, 0, SCAN_POINTS * sizeof(*scanData));
+}
+
+static bool scanTickTime()
+{
+  // Scan must be on
+  if((scanStatus!=SCAN_RUN) || (scanCount>=SCAN_POINTS)) return(false);
+
+  // Wait for the right time
+  if(millis() - scanTime < SCAN_POLL_TIME) return(true);
+
+  // This is our current frequency to scan
+  uint32_t freq = scanStartFreq + scanStep * scanCount;
+
+  // Poll for the tuning status
+  rx.getStatus(0, 0);
+  if(!rx.getTuneCompleteTriggered())
+  {
+    scanTime = millis();
+    return(true);
+  }
+
+  // If frequency not yet set, set it and wait until next call to measure
+  if(rx.getCurrentFrequency() != freqFromHz(freq, currentMode))
+  {
+    rx.setFrequency(freqFromHz(freq, currentMode)); // Implies tuning delay
+    scanTunedAt = millis();
+    scanTime = millis() - SCAN_POLL_TIME;
+    return(true);
+  }
+
+  // Give the signal meter a moment to settle after the lock, otherwise a
+  // weak station can be measured before its RSSI/SNR has climbed.
+  if((uint32_t)(millis() - scanTunedAt) < SCAN_SETTLE_MS)
+  {
+    scanTime = millis();
+    return(true);
+  }
+
+  // Measure RSSI/SNR values
+  rx.getCurrentReceivedSignalQuality();
+  scanData[scanCount].rssi = rx.getCurrentRSSI();
+  scanData[scanCount].snr  = rx.getCurrentSNR();
+
+  // Measure range of values
+  scanMinRSSI = min(scanData[scanCount].rssi, scanMinRSSI);
+  scanMaxRSSI = max(scanData[scanCount].rssi, scanMaxRSSI);
+  scanMinSNR  = min(scanData[scanCount].snr, scanMinSNR);
+  scanMaxSNR  = max(scanData[scanCount].snr, scanMaxSNR);
+
+  // Next frequency to scan
+  freq += scanStep;
+
+  // Set next frequency to scan or expire scan
+  if((++scanCount >= SCAN_POINTS) || !isFreqInBand(getCurrentBand(), freq) || consumeAbortPending())
+    scanStatus = SCAN_DONE;
+  else
+  {
+    rx.setFrequency(freqFromHz(freq, currentMode)); // Implies tuning delay
+    scanTunedAt = millis();
+  }
+
+  // The scan holds the main loop for several seconds, so report how far it got
+  // instead of leaving a message that never changes (which reads as a hang).
+  // Every 20th point is enough: each update repaints the whole screen.
+  if(scanStatus == SCAN_RUN && !(scanCount % 20))
+  {
+    char progress[24];
+    // Two CJK glyphs plus a percentage: stays inside the 152 px message box.
+    snprintf(progress, sizeof(progress), "扫频 %u%%", (unsigned)(scanCount * 100 / SCAN_POINTS));
+    drawMessage(progress);
+  }
+
+  // Save last scan time
+  scanTime = millis() - SCAN_POLL_TIME;
+
+  // Return current scan status
+  return(scanStatus==SCAN_RUN);
+}
+
+//
+// Run entire scan once
+//
+void scanRun(uint32_t centerFreq, uint32_t step)
+{
+  // Allocate once and retain the samples for drawing after the scan.
+  if(!scanData)
+  {
+    scanData = static_cast<ScanPoint *>(ps_malloc(SCAN_POINTS * sizeof(*scanData)));
+    if(!scanData)
+      return;
+  }
+
+  // Set tuning delay
+  rx.setMaxDelaySetFrequency(currentMode == FM ? TUNE_DELAY_FM : TUNE_DELAY_AM_SSB);
+  // Mute the audio
+  muteOn(MUTE_TEMP, true);
+  // Flag is set by rotary encoder and cleared on seek/scan entry
+  seekStop = false;
+  // Save current frequency
+  uint32_t curFreq = freqToHz(rx.getFrequency(), currentMode);
+  // Scan receiver frequencies without the SSB tuning or calibration offset.
+  if(isSSB()) rx.setSSBBfo(0);
+  // Scan the whole range
+  for(scanInit(centerFreq, step) ; scanTickTime(););
+  // Restore current frequency
+  rx.setFrequency(freqFromHz(curFreq, currentMode));
+  // Restore the derived BFO and calibration before unmuting.
+  if(isSSB()) updateFrequency(currentFrequency, false);
+  // Unmute the audio
+  muteOn(MUTE_TEMP, false);
+  // Restore tuning delay
+  rx.setMaxDelaySetFrequency(TUNE_DELAY_DEFAULT);
+}

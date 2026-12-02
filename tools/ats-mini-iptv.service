@@ -1,0 +1,20 @@
+[Unit]
+Description=ATS-Mini network TV stream (MJPEG :8080 / MP3 :8081)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mima1234
+Group=mima1234
+WorkingDirectory=/mnt/sdb1/esp32/ats-mini-cn-net/tools
+# R191k: 多频道管家，读 iptv-channels.cfg，每个频道一路（视频P/音频P+1）。
+# 脚本自身带 1s 自恢复循环，systemd 再兜底崩溃重启。
+ExecStart=/bin/bash /mnt/sdb1/esp32/ats-mini-cn-net/tools/iptv-channels.sh
+Restart=always
+RestartSec=3
+StandardOutput=append:/mnt/sdb1/esp32/ats-mini-cn-net/tools/.stream/stream.log
+StandardError=append:/mnt/sdb1/esp32/ats-mini-cn-net/tools/.stream/stream.log
+
+[Install]
+WantedBy=multi-user.target

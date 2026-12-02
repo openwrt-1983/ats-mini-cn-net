@@ -1,0 +1,1 @@
+The hold menu of the 网络播放 screens gained a "←主菜单" entry that returns to the source list exactly as entered from the main menu (playback keeps running), and its labels were clarified: 停止 → 停止播放, 继续/播放 → 继续播放, 暂停 → 暂停播放, 说明 → 使用说明. The ← is drawn as a small vector arrow because the CN font subset only carries →.

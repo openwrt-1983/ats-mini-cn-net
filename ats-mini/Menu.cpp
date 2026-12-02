@@ -1,0 +1,10828 @@
+// ============================================================
+// 修改前必读 —— ats-mini/实施规划.md（实时台账）
+// ============================================================
+// 每次打开本源码先读实施规划.md 的规则清单 + 待确认清单 + 交接页。
+// 硬规则：①一次只改一条，先登记 R 号再动手；②默认只编/只发 16M，
+// 8M 不复制桌面、不复制归档；③默认增量编译，clean 才全量；
+// ④桌面旧固件用 rm -f 永久删除，不进回收站；⑤已否决方案不得重做。
+// ============================================================
+
+#include "math.h"
+#include "Common.h"
+#include "Themes.h"
+#include "Utils.h"
+#include "Draw.h"
+#include "EIBI.h"
+#include "Ota.h"
+#include "BleMode.h"
+#include "Menu.h"
+#include "Memories.h"
+#include "Patches.h"
+#include "Storage.h"
+#include "NetRadio.h"
+#include "NetTV.h"
+#include "NetShare.h"
+#include "Subsonic.h"
+#include "Podcast.h"
+#include "Qtfm.h"
+#include "Recent.h"
+#include "Fav.h"
+#include "NetConn.h"
+#include "Backup.h"
+#include "SysLog.h"
+#include "Pinyin.h"
+
+#include <WiFi.h>
+#include <LittleFS.h>
+#include <esp_idf_version.h>
+#include <esp_ota_ops.h>
+#include <time.h>
+
+//
+// Bands Menu
+//
+// TO CONFIGURE YOUR OWN BAND PLAN:
+// Add new bands by inserting new lines in the table below. Remove
+// bands by deleting lines. Change bands by editing lines below.
+//
+// NOTE:
+// You have to RESET PREFERENCES after adding or removing lines in this
+// table. Turn your receiver on with the encoder push button pressed
+// at first time to RESET the preferences.
+//
+
+int bandIdx = 0;
+
+// All band frequencies are in Hz.
+// Band limits are expanded to align with the nearest tuning scale mark
+// Do not forget to update the bands table in the manual.md
+Band bands[] =
+{
+  {"VHF",  FM_BAND_TYPE, FM,  64000000, 108000000, 103900000, 2, 0, 0, 0},
+  // All band. LW, MW and SW (from 150kHz to 30MHz)
+  {"ALL",  SW_BAND_TYPE, AM,    150000,  30000000,  15000000, 1, 4, 0, 0},
+  {"11M",  SW_BAND_TYPE, AM,  25600000,  26100000,  25850000, 1, 4, 0, 0},
+  {"13M",  SW_BAND_TYPE, AM,  21500000,  21900000,  21650000, 1, 4, 0, 0},
+  {"15M",  SW_BAND_TYPE, AM,  18900000,  19100000,  18950000, 1, 4, 0, 0},
+  {"16M",  SW_BAND_TYPE, AM,  17400000,  18100000,  17650000, 1, 4, 0, 0},
+  {"19M",  SW_BAND_TYPE, AM,  15100000,  15900000,  15450000, 1, 4, 0, 0},
+  {"22M",  SW_BAND_TYPE, AM,  13500000,  13900000,  13650000, 1, 4, 0, 0},
+  {"25M",  SW_BAND_TYPE, AM,  11000000,  13000000,  11850000, 1, 4, 0, 0},
+  {"31M",  SW_BAND_TYPE, AM,   9000000,  11000000,   9650000, 1, 4, 0, 0},
+  {"41M",  SW_BAND_TYPE, AM,   7000000,   9000000,   7300000, 1, 4, 0, 0},
+  {"49M",  SW_BAND_TYPE, AM,   5000000,   7000000,   6000000, 1, 4, 0, 0},
+  {"60M",  SW_BAND_TYPE, AM,   4000000,   5100000,   4950000, 1, 4, 0, 0},
+  {"75M",  SW_BAND_TYPE, AM,   3500000,   4000000,   3950000, 1, 4, 0, 0},
+  {"90M",  SW_BAND_TYPE, AM,   3000000,   3500000,   3300000, 1, 4, 0, 0},
+//  {"25M",  SW_BAND_TYPE, AM,  11600000,  12100000,  11850000, 1, 4, 0},
+//  {"31M",  SW_BAND_TYPE, AM,   9400000,   9900000,   9650000, 1, 4, 0},
+//  {"41M",  SW_BAND_TYPE, AM,   7200000,   7500000,   7300000, 1, 4, 0},
+//  {"49M",  SW_BAND_TYPE, AM,   5900000,   6200000,   6000000, 1, 4, 0},
+//  {"60M",  SW_BAND_TYPE, AM,   4700000,   5100000,   4950000, 1, 4, 0},
+//  {"75M",  SW_BAND_TYPE, AM,   3900000,   4000000,   3950000, 1, 4, 0},
+//  {"90M",  SW_BAND_TYPE, AM,   3200000,   3400000,   3300000, 1, 4, 0},
+  {"MW3",  MW_BAND_TYPE, AM,   1700000,   3500000,   2500000, 1, 4, 0, 0},
+  {"MW2",  MW_BAND_TYPE, AM,    495000,   1701000,    783000, 2, 4, 0, 0},
+  {"MW1",  MW_BAND_TYPE, AM,    150000,   1800000,    810000, 3, 4, 0, 0},
+  {"160M", MW_BAND_TYPE, LSB,   1800000,   2000000,   1900000, 5, 4, 0, 0},
+  {"80M",  SW_BAND_TYPE, LSB,   3500000,   4000000,   3800000, 5, 4, 0, 0},
+  {"40M",  SW_BAND_TYPE, LSB,   7000000,   7300000,   7150000, 5, 4, 0, 0},
+  {"30M",  SW_BAND_TYPE, LSB,  10000000,  10200000,  10125000, 5, 4, 0, 0},
+  {"20M",  SW_BAND_TYPE, USB,  14000000,  14400000,  14100000, 5, 4, 0, 0},
+  {"17M",  SW_BAND_TYPE, USB,  18000000,  18200000,  18115000, 5, 4, 0, 0},
+  {"15M",  SW_BAND_TYPE, USB,  21000000,  21500000,  21225000, 5, 4, 0, 0},
+  {"12M",  SW_BAND_TYPE, USB,  24800000,  25000000,  24940000, 5, 4, 0, 0},
+  {"10M",  SW_BAND_TYPE, USB,  28000000,  29700000,  28500000, 5, 4, 0, 0},
+  // https://www.hfunderground.com/wiki/CB
+  // Also see MIN_CB_FREQUENCY and MAX_CB_FREQUENCY
+  {"CB",   SW_BAND_TYPE, AM,  25000000,  28000000,  27135000, 0, 4, 0, 0},
+};
+
+int getTotalBands() { return(ITEM_COUNT(bands)); }
+Band *getCurrentBand() { return(&bands[bandIdx]); }
+
+//
+// Main Menu
+//
+
+#define MENU_MODE         0
+#define MENU_BAND         1
+#define MENU_VFO          2
+#define MENU_STEP         3
+#define MENU_SEEK         4
+#define MENU_SCAN         5
+#define MENU_FREQENTRY    6
+#define MENU_MEMORY       7
+#define MENU_HELP         8
+#define MENU_SQUELCH      9
+#define MENU_BW          10
+#define MENU_AGC_ATT     11
+#define MENU_AVC         12
+#define MENU_SOFTMUTE    13
+#define MENU_SETTINGS    14
+// 软重启（R151）：原来在「设置」列表最后一项，现在提到主菜单、紧跟设置。
+#define MENU_REBOOT      15
+#define MENU_RADIO       16
+#define MENU_NETPLAY     17
+#define MENU_VOLUME      18
+
+int8_t menuIdx = MENU_VOLUME;
+
+static const char *menu[] =
+{
+  "模式",
+  "波段",
+  "VFO A/B",
+  "步进",
+  "搜台",
+  "扫频",
+  "输入频率",
+  "存储电台",
+  "存储说明",
+  "静噪",
+  "带宽",
+  "AGC/ATTN",
+  "AVC",
+  "软静音",
+  "设置",
+  "软重启",
+  "收音机",
+  "网络播放",
+  "音量",
+};
+
+// 一级菜单里的「收音机」快捷项：0 = 隐藏（其它项都不动），1 = 显示。
+// 以后要恢复，把它改成 1 重新编译即可。
+#define RADIO_SHORTCUT_MENU 0
+
+static bool menuHidden(int idx)
+{
+  return(idx == MENU_RADIO && !RADIO_SHORTCUT_MENU);
+}
+
+//
+// Settings Menu
+//
+
+#define MENU_BRIGHTNESS   0
+#define MENU_DATETIME     1
+#define MENU_UTCOFFSET    2
+#define MENU_SLEEP        3
+#define MENU_SLEEPMODE    4
+#define MENU_STANDBYTIMER 5
+#define MENU_OFFTIMER     6
+#define MENU_THEME        7
+#define MENU_UI           8
+#define MENU_ZOOM         9
+// The encoder entry keeps an even index on purpose: if the wrong decoder is
+// active a 30-detent encoder steps the list by two, and an even index is still
+// reachable so the setting can always be switched back from the device.
+#define MENU_ENCODER      10
+#define MENU_SCROLL       11
+#define MENU_RDS          12
+#define MENU_FM_STEREO    13
+#define MENU_FM_REGION    14
+#define MENU_CALIBRATION  15
+#define MENU_BATTERYCAL   16
+#define MENU_DSP_PATCHES  17
+#define MENU_LOADEIBI     18
+#define MENU_EIBI_MANUAL  19
+// 在线固件升级菜单项：0 = 屏蔽（不显示、不可选），1 = 恢复显示。
+// 只做编译期开关，代码全部保留，改回 1 即可恢复。
+#ifndef RADIO_FW_UPDATE_MENU
+#define RADIO_FW_UPDATE_MENU 0
+#endif
+#if RADIO_FW_UPDATE_MENU
+#define MENU_UPDATEFW     20
+#define MENU_USBMODE      21
+#define MENU_TCPMODE      22
+#define MENU_BLEMODE      23
+#define MENU_WIFIMODE     24
+#define MENU_ABOUT        25
+#else
+#define MENU_USBMODE      20
+#define MENU_TCPMODE      21
+#define MENU_BLEMODE      22
+#define MENU_WIFIMODE     23
+#define MENU_ABOUT        24
+#endif
+
+
+static uint8_t updateFwIdx = 0;
+static const char *const updateFwActions[] = {"检查", "升级"};
+
+int8_t settingsIdx = MENU_BRIGHTNESS;
+
+static const char *settings[] =
+{
+  "亮度",
+  "日期时间",
+  "UTC 时区",
+  "休眠定时",
+  "休眠方式",
+  "定时待机",
+  "关机定时",
+  "主题",
+  "界面布局",
+  "放大菜单",
+  "编码器",
+  "滚动方向",
+  "RDS",
+  "FM 立体声",
+  "FM 地区",
+  "校准",
+  "电池校准",
+  "DSP 补丁",
+  "下载 EiBi",
+  "手动 EiBi",
+#if RADIO_FW_UPDATE_MENU
+  "固件升级",
+#endif
+  "USB 串口",
+  "TCP 端口",
+  "蓝牙",
+  "Wi-Fi",
+  "关于",
+};
+
+//
+// Radio shortcuts under the main-menu 收音机 entry. These reuse the menu items;
+// the trailing sentinel shows the 返回 entry (see radioMenuNames below).
+//
+#define RADIO_MENU_BACK 0xFF
+static const uint8_t radioMenuIds[] =
+{
+  MENU_MODE, MENU_BAND, MENU_VOLUME, MENU_VFO, MENU_STEP, MENU_SEEK, MENU_SCAN,
+  MENU_MEMORY, MENU_HELP, MENU_SQUELCH, MENU_BW, MENU_AGC_ATT, MENU_AVC,
+  MENU_SOFTMUTE, RADIO_MENU_BACK,
+};
+
+static const char *const radioMenuNames[] =
+{
+  "模式", "波段", "音量", "VFO A/B", "步进", "搜台", "扫频",
+  "存储电台", "存储说明", "静噪", "带宽", "AGC/ATTN", "AVC", "软静音", "返回",
+};
+
+//
+// 网络播放 desktop: a fixed list of sources. Drawn as a dedicated full-screen
+// UI from drawScreen(), outside the radio layout and side bar.
+//
+//   0 最近播放   最近放过的台/文件（进桌面默认停在这一行）
+//   1 我的收藏    (placeholder)
+//   2 电台搜索    拼音/首字母搜索本站电台列表
+//   3 网络收音机  opens the station list overlay
+//   4 蜻蜓FM     网台列表（分类 -> 电台），台表缓存在 /qtfm.txt
+//   5 播客        RSS feed list
+//   6 Samba       7 WebDAV   file browsers
+//   8 Subsonic    歌单 -> 曲目 -> 播放
+//   9 网络电视    R191: 全屏 MJPEG 电视画面（tools/iptv-stream.sh 推流）
+//  10 提示        使用说明（和长按菜单里的说明同一张表）
+//
+// 用户 2026-11-25 定：最近播放排第一行，打开网络播放先看到的就是它。
+#define NETPLAY_RECENT_ROW  0
+#define NETPLAY_EXTRA_ROW   1          // 我的收藏（占位行，见 netPlayExtras）
+#define NETPLAY_EXTRA_COUNT 1
+#define NETPLAY_SEARCH_ROW  2
+#define NETPLAY_RADIO_ROW   3
+#define NETPLAY_QTMFM_ROW   4
+#define NETPLAY_PODCAST_ROW 5
+#define NETPLAY_SMB_ROW     6
+#define NETPLAY_DAV_ROW     7
+#define NETPLAY_SUB_ROW     8
+#define NETPLAY_TV_ROW      9   // R191: 网络电视（MJPEG 全屏画面）
+#define NETPLAY_HINT_ROW    10
+
+static const char *const netPlayExtras[] =
+{
+  "我的收藏",
+};
+
+int8_t radioMenuIdx = 0;
+int8_t netPlayDeskIdx = 0;
+
+// Samba/WebDAV file-browser overlay on the 网络播放 desktop (NetShare).
+static bool shareUi = false;
+// 目录正在后台读取:界面显示「读取中…」,并拒绝进入/返回等会动列表的操作。
+static bool shareLoading = false;
+// 播客订阅后台拉取的界面状态（R92）。podMode: 0 = 打开订阅, 1 = 重新读当前订阅。
+static bool podLoading = false;
+static int podMode = 0;
+static bool podHadOld = false;
+static int shareCursor = 0;
+
+// 网络收音机 station list, drawn in the right pane under the stream details.
+static bool stationUi = false;
+static int stationCursor = 0;
+// Two-level list: 0 = groups, 1 = the stations of stationGroup.
+static int stationLevel = 0;
+static int stationGroup = 0;
+
+// R191k: 网络电视列表（像网络收音机一样两级：分组 -> 频道），画在右 pane；
+// 点频道进入「正在播放」窗口（playerUi），窗口内显示视频。
+static bool tvUi = false;
+static int tvCursor = 0;
+static int tvLevel = 0;      // 0 = 分组, 1 = 该组频道
+static int tvGroup = 0;
+
+// Subsonic browser (playlists -> tracks) in the right pane.
+static bool subsonicUi = false;
+static int subsonicLevel = 0;      // 0 = 歌单, 1 = 曲目
+static int subsonicCursor = 0;
+static int subsonicPlaylist = -1;  // playlist currently opened
+
+// 最近播放 (Recent): last 15 items from all network sources, replay by URL.
+static bool recentUi = false;
+static int recentCursor = 0;
+// 我的收藏: /fav.txt 里的条目，桌面预览 + 打开的列表（和最近播放同一套画法）。
+static bool favUi = false;
+static int favCursor = 0;
+// 网络共享的多连接选择（-1 = 没在选）。左侧菜单仍是三行协议不变。
+static int ncUiKind = -1;
+static int ncCursor = 0;
+// R155：从哪个协议的分组点进来的（Samba/WebDAV），用来让文件浏览里的「返回」
+// 在根目录时回到分组，而不是直接跳回桌面。进入时记录，回到分组后清 -1。
+static int shareConnKind = -1;
+
+// Row colours: unselected entries are yellow, the selected one is the normal
+// text colour; the row whose source is streaming turns green and a failed
+// radio station turns its row red (see netPlayRowColor).
+#define NET_ROW_GREEN 0x07E0
+#define NET_ROW_RED   0xF800
+// Every prompt / hint text of the 网络播放 screens (transient overlays, the
+// "旋转/点击" lines and the sheet footers) is drawn in this green.
+#define NET_HINT      NET_ROW_GREEN
+
+// 主题: border colour of the 网络播放 screens, 赤橙黄绿青蓝紫.
+static const uint16_t netThemeColor[NETRADIO_THEME_COUNT] =
+{
+  0xF800, 0xFD20, 0xFFE0, 0x07E0, 0x07FF, 0x001F, 0xF81F,
+};
+static const char *const netThemeName[NETRADIO_THEME_COUNT] =
+{
+  "赤", "橙", "黄", "绿", "青", "蓝", "紫",
+};
+
+static uint16_t netBorder()
+{
+  int t = netRadioTheme();
+  if(t < 0 || t >= NETRADIO_THEME_COUNT) t = 0;
+  return(netThemeColor[t]);
+}
+
+static const char *netThemeLabel()
+{
+  int t = netRadioTheme();
+  if(t < 0 || t >= NETRADIO_THEME_COUNT) t = 0;
+  return(netThemeName[t]);
+}
+
+// Half-brightness theme colour: used for the list scroll-bar track so it
+// follows the 主题 instead of staying red.
+static uint16_t netBorderDim()
+{
+  return((uint16_t)((netBorder() >> 1) & 0x7BEF));
+}
+
+// Samba/WebDAV now-playing screen (MP3-player style) and its control menu.
+static bool playerUi = false;
+// R191ar: 电视播放窗左侧栏光标（索引与屏幕从上到下一致）：
+// 0=换台 1=音量 2=亮度 3=偏 4=返回 5=主页（R191au 六项，熄屏已删）；
+// -1 表示不在侧栏交互（普通音频播放）。tvBarEditing: 选中「换/音量/亮度/偏」后短按
+// 进入的编辑态，此时转编码器调数值或换台（数值/代号变绿），再短按退出编辑态。
+static int8_t tvBarSel = 0;
+static bool tvBarEditing = false;
+static bool playerMenuUi = false;
+static int playerMenuIdx = 0;
+static int playerMenuTop = 0;
+static bool playerVolUi = false;   // menu sub-mode: the knob adjusts volume
+static uint32_t playerMenuAt = 0;  // last menu interaction (auto-close timer)
+#define PLAYER_MENU_TIMEOUT 5000     // ms without input before the menu closes
+static bool helpUi = false;        // 使用说明 overlay opened from the menu
+static uint8_t helpPage = 0;       // 使用说明 page: 0 = 操作, 1 = 网络播放
+static bool playerInfoUi = false;  // 文件属性: stays up until the knob is clicked
+// 播放页的“上一级”：进播放页时记住当时在哪一层，返回时只退一层（全局规则：
+// 所有返回都只回上一级，不能直接跳回网络播放桌面）。
+static uint8_t playerBackMask = 0; // bit0 share, bit1 station, bit2 podcast, bit3 subsonic
+static void netPlayerEnter();
+
+// R166：播放信息条（编码/码率/信号/音量）只显示在「点了播放的那个列表页」和
+// 播放器页：在台表里点台就显示（暂停也照常显示），退回上一级分组就看不见；
+// 最近播放、我的收藏同理。这里记下点播来自哪一页、哪个分组（蜻蜓/收音机台表）。
+#define STRIP_SRC_NONE        0
+#define STRIP_SRC_QT_STATION  1   // 蜻蜓FM 台表
+#define STRIP_SRC_RADIO_ST    2   // 网络收音机 台表
+#define STRIP_SRC_RECENT      3   // 最近播放
+#define STRIP_SRC_FAV         4   // 我的收藏
+static uint8_t stripSrc = STRIP_SRC_NONE;
+static int stripSrcGroup = -1;
+static int fileInfoTop = 0;        // first 文件属性 row on screen (knob scrolls)
+static int fileInfoCount = 0;      // rows built by the last draw (scroll limit)
+static bool playerSysUi = false;   // 系统信息: live readout, click to close
+static int sysInfoTop = 0;         // first 系统信息 row on screen (knob scrolls)
+static int sysInfoCount = 0;       // rows built by the last draw
+static bool playerLogUi = false;   // 运行日志: error log readout, click to close
+static int logTop = 0;             // first log row on screen (knob scrolls)
+static bool failInfoUi = false;    // 播放失败 sheet (file details, click to close)
+// 快进快退 popup. Opening it snapshots the position; every detent moves the
+// target by 5 s (clamped to "duration - 5" ... 0), and a click or 5 s without
+// input hands the target to the player task. Stations have no file position,
+// so the popup only says that they are not supported.
+static bool playerSeekUi = false;
+static bool seekUnsupported = false;
+static uint32_t seekTarget = 0;    // seconds
+static uint32_t seekDuration = 0;  // seconds, snapshot when the popup opened
+static uint32_t seekAt = 0;        // last input, for the 5 s auto-apply
+static bool seekMoved = false;     // the knob was turned: a seek is worth doing
+static char seekNote[40] = "";     // "到最后了" / the unsupported reason
+static bool podcastUi = false;     // 播客 list
+static int podcastCursor = 0;     // level 1: a row of the episode page
+static int podcastLevel = 0;       // 0 = 订阅（分组）, 1 = 节目列表
+static int podcastPage = 0;
+#define PODCAST_PAGE_SIZE 100
+
+// 蜻蜓FM: level 0 = 下载行 + 分类, level 1 = 该分类的电台。
+// qtfmCursor: level 0 -> 0 = 下载行, 1..N = 组; level 1 -> 组内位置。
+static bool qtfmUi = false;
+static int qtfmLevel = 0;
+static int qtfmCursor = 0;
+static int qtfmGroup = 0;
+
+// Episode rows of one page: 上一页, the episodes, 下一页. Both page rows stay
+// on screen and wrap around, the same way the file browser pages.
+static int podcastEpisodeRowCount()
+{
+  const int total = podcastCount();
+  if(total <= 0) return(0);
+  int n = total - podcastPage * PODCAST_PAGE_SIZE;
+  if(n > PODCAST_PAGE_SIZE) n = PODCAST_PAGE_SIZE;
+  return(n > 0 ? n : 0) + 2;
+}
+
+// 0 = episode (index in *item), 1 = 上一页, 2 = 下一页.
+static int podcastEpisodeRowKind(int row, int *item)
+{
+  const int n = podcastEpisodeRowCount() - 2;
+  if(row <= 0) { if(item) *item = -1; return(1); }
+  if(row - 1 < n)
+  {
+    if(item) *item = podcastPage * PODCAST_PAGE_SIZE + row - 1;
+    return(0);
+  }
+  if(item) *item = -1;
+  return(2);
+}
+
+// Switch episode page; the cursor lands on the first episode. Pages wrap.
+static void podcastGotoPage(int page)
+{
+  const int total = podcastCount();
+  const int pages = (total + PODCAST_PAGE_SIZE - 1) / PODCAST_PAGE_SIZE;
+  if(pages <= 0)
+  {
+    podcastPage = 0;
+    podcastCursor = 0;
+    return;
+  }
+  if(page < 0) page = pages - 1;
+  if(page >= pages) page = 0;
+  podcastPage = page;
+  podcastCursor = 1;
+}
+
+//
+// 电台搜索: three focus levels, joined into one loop by the encoder.
+//   0 = the 5 px bar on the left (row select)
+//   1 = the letter keyboard in the middle
+//   2 = the 5 px bar on the right (result list)
+// Clockwise (enc > 0) walks the rows UP in level 0, the columns RIGHT in
+// level 1 and the result cursor UP in level 2. 三个层各自夹在边界停住，
+// 转动永远不跨半屏；进右侧只认「选」键，短按是唯一回流通道。键盘的
+// 左右键不受"上/下"规则影响，顺时针仍然是向右。
+//
+static bool searchUi = false;
+static int  searchRowLevel = 0;
+static int  searchRow = 0;          // 0..5, current keyboard row
+static int  searchCol = 0;          // 0..4, valid in level 1 only
+static int  searchListCursor = 0;   // result cursor; also the virtual cursor
+                                    // (0..5) when nothing matches
+static int  searchMatchCount = 0;
+static int  searchListScroll = 0;   // first result row on screen (0..count-6)
+static uint32_t searchEnterMs = 0;  // 按「选」进右侧的时刻，用来吞掉按键误触脉冲
+// 搜索结果表：先按台名拼音排好序，再画、再点。以前是"配置文件里的先后
+// 顺序"，同一开头的台（厦门…）会散在列表各处。flat = 两源平铺后的序号。
+struct SearchHit
+{
+  uint16_t flat;
+  char key[28];      // 台名全拼，只用来排序
+};
+static SearchHit *searchHits = nullptr;   // PSRAM
+static int searchHitCap = 0;
+// 桌面上「电台搜索」那一行的说明框：
+//   searchHelpFocus=false → 光标还在菜单列，转编码器换菜单行；
+//   点击一下 → focus=true，光标进入说明框，转编码器在框内上下选；
+//   searchHelpSel: -2=还没进过这一行、-1=顶部按钮（进这一行默认就选中）、
+//                  0..COUNT-1=说明条目、COUNT=底部按钮。
+static bool searchHelpFocus = false;
+static int  searchHelpSel = -2;
+static char searchQuery[16] = "";   // lower-case pinyin, at most 15 chars
+static bool searchDigitMode = false; // true: 键盘切成 0-9（「数」/「英」切换）
+
+// 桌面「电台搜索」预览窗格里的说明条目：窗格只有 5 行可视，靠转编码器滚动，
+// 滚到末尾才出现第二个「点击进入搜索」按钮——等于"说明到底了"的信号，所以
+// 说明可以随便加，不会再把字挤出屏幕。每行压到 10 个汉字以内（真机 16 px/字）。
+static const char *const searchHelpLines[] =
+{
+  "左条：转=换行",
+  "左条按一下=进本行",
+  "键盘：转=换字母",
+  "键盘按一下=输入",
+  "到最右格再顺转",
+  "就进右侧电台框",
+  "右条：转=选台",
+  "右条按一下=回键盘",
+  "按住0.4秒松手",
+  "等于按了「选」",
+  "删=删掉一个字",
+  "数英=切数字键盘",
+  "退=离开搜索页",
+  "空查询也进得去",
+  "右侧只显示台名",
+};
+#define SEARCH_HELP_COUNT (int)(sizeof(searchHelpLines) / sizeof(searchHelpLines[0]))
+#define SEARCH_HELP_ROWS  5
+static int netPlayHelpScroll = 0;    // 说明的滚动位置 0..(COUNT-ROWS)
+
+// 电台搜索页硬约束（动这块代码前先逐条核对，对应项目记忆第 90-92 条）：
+//   1. 左右彻底不联动：右半屏只显示台名（不画高亮框）；**整行高亮只在
+//      光标停在左侧滚动条（level 0）时出现**；按进键盘后整行熄灭、只亮
+//      光标那一格的绿框；进右侧后左侧全灭。这是用户 2026-11-25 最终定的
+//      口径，别再改成"键盘里也整行亮"或"点击后熄灭"。
+//   2. 三层闭环不许改成“右侧自闭环”：右侧滚过最后一条回到左侧最下一
+//      行，滚过第一条回到左侧最上一行，否则光标再也回不到左侧。
+//   3. 末行按键固定为 z / 删 / 数·英 / 退 / 选；「数」整盘切成 0-9，
+//      再点「英」切回字母盘，切换不清空已输入的查询。
+//   4. 点击/返回规则：光标在右侧时单击 = 跳回同一行最右一格字母（col 4，离
+//      右侧最近）；「返回」手势 = 退一步回到左侧「选」键，不关整页；光标在
+//      左侧栏单击 = 进本行最左格（col 0）；光标在左侧时「返回」才离开搜索页。
+//      都不播放。搜索页的点击必须在 clickNetPlay 里最先处理
+//      （clickNetPlaySearch），不许被播放器设置面板等浮层先吃掉。
+//   5. 匹配按台名第一个字的完整拼音前缀比较，台名里的数字也算（958、993…）。
+//   6. 顶部只有查询框；说明文字放在结果框上方，与查询框同一水平线。
+// 26 lowercase letters, five per row over six rows (the last row also holds
+// the backspace and clear keys).
+static const char *const searchKeys = "abcdefghijklmnopqrstuvwxyz";
+#define SEARCH_KEY_LETTERS 26
+#define SEARCH_KEY_COLS 5
+#define SEARCH_KEY_ROWS 6
+#define SEARCH_KEY_W    20
+#define SEARCH_KEY_STEP 24
+#define SEARCH_AREA_W   (SEARCH_KEY_COLS * SEARCH_KEY_STEP)   // 120
+
+// 输入按"第一个字的完整拼音"做前缀匹配：日照… 首字=ri，输入 r / ri 都能
+// 命中；日本NHK 首字也是 ri，同样命中。不再用每个字的首字母串，
+// 因为那样输入 ri 匹配不到"日本"（首字母串是 rbhk）。扫描和列表绘制共用
+// 这一个判断，结果、"共 N 台"、滚动条与光标不会互相打架。
+static bool searchNameHit(const char *name, int qlen)
+{
+  char py[32];
+  pinyinFirstName(name, py, sizeof(py));
+  if(py[0] && strncmp(py, searchQuery, qlen) == 0) return(true);
+
+  // 多音字：主读音没命中时再试一次另一种常见读音，例如「厦」主读音是 sha，
+  // 但台名里几乎都读 xia（厦门），输入 xia 也要能搜到。
+  char alt[16];
+  pinyinFirstAlt(name, alt, sizeof(alt));
+  if(alt[0] && strncmp(alt, searchQuery, qlen) == 0) return(true);
+  return(false);
+}
+
+// 搜索的数据源：网络电台（/netradio.txt）+ 蜻蜓FM（/qtfm.txt）平铺成一个
+// 连续序号，0..netRadioCount()-1 是网络电台，后面接蜻蜓FM 的全部台。
+static int searchItemCount()
+{
+  return(netRadioCount() + qtfmCount());
+}
+
+static const char *searchItemName(int flat)
+{
+  if(flat < 0) return("");
+  const int nr = netRadioCount();
+  if(flat < nr) return(netRadioName(flat));
+  const int q = flat - nr;
+  if(q < qtfmCount()) return(qtfmStationName(q));
+  return("");
+}
+
+static bool searchItemOnAir(int flat);
+static int buildStreamText(char *line, size_t len, int maxW);
+
+static bool searchItemPlay(int flat)
+{
+  if(flat < 0) return(false);
+  // 点的是当前这一台：播放/暂停来回切换（和播放页点击一致）。
+  // 连接中不动作，避免重复建流把堆吃穿。
+  if(searchItemOnAir(flat))
+  {
+    if(netRadioState() == NETRADIO_PLAYING) netRadioTogglePause();
+    return(true);
+  }
+  const int nr = netRadioCount();
+  if(flat < nr)
+  {
+    netRadioPlay(flat);
+    return(true);
+  }
+  if(flat - nr < qtfmCount()) return(qtfmPlay(flat - nr));
+  return(false);
+}
+
+// 这一台是不是正在播（或暂停中的当前台），列表里据此在台名前画播放图标。
+static bool searchItemOnAir(int flat)
+{
+  if(flat < 0) return(false);
+  const int nr = netRadioCount();
+  if(flat < nr)
+    return(netRadioCurrent() == flat && netRadioState() != NETRADIO_IDLE);
+  return(qtfmOnAir(flat - nr));
+}
+
+// 排序：台名全拼升序（a→z），拼音一样的按台名再比一次，保证顺序稳定。
+static int searchHitCmp(const void *a, const void *b)
+{
+  const SearchHit *x = (const SearchHit *)a;
+  const SearchHit *y = (const SearchHit *)b;
+  const int c = strcmp(x->key, y->key);
+  if(c) return(c);
+  return(strcmp(searchItemName(x->flat), searchItemName(y->flat)));
+}
+
+static void searchRescan()
+{
+  searchMatchCount = 0;
+  searchListCursor = 0;
+  searchListScroll = 0;
+
+  // 没输入任何字母就不出结果：右侧保持空框，只显示「输入首字拼音匹配」
+  // 提示。以前空查询会命中全部电台，一进搜索页右侧就冒出整张列表，
+  // 看着像是没人搜索却凭空来了电台。
+  const int qlen = (int)strlen(searchQuery);
+  if(qlen == 0) return;
+
+  const int total = searchItemCount();
+  if(total <= 0) return;
+
+  // 结果表放 PSRAM：上限是两源台数之和，扁平序号用 uint16_t 装得下。
+  if(searchHitCap < total)
+  {
+    if(searchHits)
+    {
+      free(searchHits);
+      searchHits = nullptr;
+      searchHitCap = 0;
+    }
+    searchHits = (SearchHit *)ps_malloc((size_t)total * sizeof(SearchHit));
+    if(!searchHits) return;   // 分配不到就先不排序，宁可不显示也不崩
+    searchHitCap = total;
+  }
+
+  for(int i = 0; i < total; i++)
+  {
+    const char *name = searchItemName(i);
+    if(!name || !name[0] || !searchNameHit(name, qlen)) continue;
+
+    SearchHit &h = searchHits[searchMatchCount];
+    h.flat = (uint16_t)i;
+    pinyinOfName(name, h.key, sizeof(h.key));
+
+    // 靠异读才命中的台，排序键也用异读开头，否则「厦门」会被排到 sha 那
+    // 一段去（它的主读音是 sha）。
+    char alt[16];
+    pinyinFirstAlt(name, alt, sizeof(alt));
+    if(alt[0] && strncmp(alt, searchQuery, qlen) == 0)
+    {
+      char py[32];
+      pinyinFirstName(name, py, sizeof(py));
+      if(!(py[0] && strncmp(py, searchQuery, qlen) == 0) &&
+         strlen(py) < strlen(h.key))
+      {
+        char k2[sizeof(h.key)];
+        snprintf(k2, sizeof(k2), "%s%s", alt, h.key + strlen(py));
+        strncpy(h.key, k2, sizeof(h.key) - 1);
+        h.key[sizeof(h.key) - 1] = '\0';
+      }
+    }
+    searchMatchCount++;
+  }
+
+  if(searchMatchCount > 1)
+    qsort(searchHits, (size_t)searchMatchCount, sizeof(SearchHit), searchHitCmp);
+}
+
+static void searchReset()
+{
+  searchRowLevel = 0;
+  searchRow = 0;
+  searchCol = 0;
+  searchListCursor = 0;
+  searchMatchCount = 0;
+  searchListScroll = 0;
+  searchQuery[0] = '\0';
+  searchDigitMode = false;
+}
+
+static uint8_t holdHintUi = 0;     // centred hold prompt: 0 none, 1 "←返回", 2 "设置"
+
+// 熄屏 / 休眠 timers of the hold menu. 熄屏 blanks the panel and keeps the
+// stream running; 休眠 stops the stream and drops the unit into the lowest
+// power state (deep sleep, woken by a long knob press).
+static uint16_t netBlankSec = 0;   // 熄屏: 0 = off, otherwise 5..90 seconds
+static uint32_t netBlankDue = 0;   // millis deadline, restarted by any input
+static uint16_t netSleepMin = 0;   // 休眠: 0 = off, otherwise 1..300 minutes
+static uint32_t netSleepDue = 0;
+static bool netPanelOff = false;   // the 熄屏 timer blanked the panel
+static bool netWakeRedraw = false; // panel came back: force one full redraw
+// 网络播放's own panel brightness (0 = follow the radio's). It is applied while
+// the desktop is up and the radio brightness is restored when leaving, so the
+// two sides never share the value.
+static uint8_t netBrightness = 0;
+static int8_t playerCfgUi = 0;     // 0 none, 1 熄屏, 2 休眠, 3 亮度, 4 循环: the knob edits it
+// Entering 网络播放 from the radio menu waits for the Wi-Fi link: a centred
+// prompt is shown until the link is up or five seconds have passed.
+static bool enterWaitUi = false;
+static uint32_t enterWaitAt = 0;
+
+bool netPlayScreenOff()
+{
+  return(netPanelOff);
+}
+
+// Store whatever the knob edited live (音量 / 亮度 / 熄屏 / 休眠 / 循环) before
+// the sheet closes or the panel blanks. Applying per detent and writing once
+// here keeps flash wear down without losing the value.
+static void netPersistEdit()
+{
+  if(playerVolUi)
+    netRadioSetVolume(netRadioVolume());
+  else if(playerCfgUi == 3)
+  {
+    netRadioSetBrightness(netBrightness);
+  }
+  else if(playerCfgUi == 1 || playerCfgUi == 2)
+  {
+    netRadioSetTimers(netBlankSec, netSleepMin);
+  }
+  else if(playerCfgUi == 4)
+    netShareSetLoopMode(netShareLoopMode());
+  else if(playerCfgUi == 5)
+    netRadioSetTheme(netRadioTheme());   // persist the border colour
+  else if(playerCfgUi == 6)
+    netRadioSetBoard(netRadioBoard());   // persist the audio output board
+}
+
+static void netPanelSet(bool off)
+{
+  if(off == netPanelOff) return;
+  netPanelOff = off;
+  if(off)
+  {
+    // The 设置 sheet (and the value box it owns) is closed together with the
+    // panel. Left open, the knob kept editing it after the wake and only the
+    // 5 s idle timeout brought the list back -- the "cannot use the menu for
+    // 5 seconds" the listener saw. A wake now lands directly on the list.
+    netPersistEdit();       // an edit in progress is stored before it closes
+    playerMenuUi = false;
+    playerVolUi = false;
+    playerCfgUi = 0;
+    holdHintUi = 0;
+    ledcWrite(PIN_LCD_BL, 0);
+    spr.fillSprite(TFT_BLACK);
+    spr.pushSprite(0, 0);
+    tft.sleep();
+  }
+  else
+  {
+    tft.wakeup();
+    delay(120);   // let the panel stabilize before the backlight returns
+    ledcWrite(PIN_LCD_BL, netBrightness ? netBrightness : currentBrt);
+    netWakeRedraw = true;   // the sprite was blanked: redraw once
+    // Count the idle interval again from the wake, not from the blank.
+    if(netBlankSec) netBlankDue = millis() + (uint32_t)netBlankSec * 1000UL;
+  }
+}
+
+// Any knob / click counts as activity: restart the 熄屏 countdown.
+static void netBlankKick()
+{
+  if(netBlankSec && !netPanelOff)
+    netBlankDue = millis() + (uint32_t)netBlankSec * 1000UL;
+}
+
+// Waking the panel on its own, without running any of the click / hold
+// actions. The main loop uses it so the gesture that brings a blanked screen
+// back never doubles as a command (no 设置 sheet, no step back).
+bool netPlayWakePanel()
+{
+  if(!netPanelOff) return(false);
+  netPanelSet(false);
+  return(true);
+}
+
+bool netPlayerUiActive()
+{
+  return(playerUi);
+}
+
+// 播放失败详情页：静态内容，没有动画，界面循环不该按播放页的 700 ms 节奏重画。
+bool netPlayFailSheetActive()
+{
+  return(failInfoUi);
+}
+
+// Browser paging: 100 entries per page, circular. The 上一页 row sits above the
+// first file and the 下一页 row below the last one on every page; turning past
+// either edge wraps to the other end of the list.
+#define SHARE_PAGE_SIZE 100
+static int sharePage = 0;
+
+// 网络播放 borrows Wi-Fi without touching the radio's setting: remember what
+// the receiver had and put it back when the desktop is left.
+static uint8_t netPlaySavedWifiMode = NET_OFF;
+static bool netPlayWifiForced = false;
+
+static bool shareAtRoot()
+{
+  return(netShareCurPath()[0] == '\0' || strcmp(netShareCurPath(), "/") == 0);
+}
+
+static int sharePageItems()
+{
+  const int total = netShareEntryCount();
+  const int first = sharePage * SHARE_PAGE_SIZE;
+  if(first >= total) return(0);
+  const int n = total - first;
+  return(n > SHARE_PAGE_SIZE ? SHARE_PAGE_SIZE : n);
+}
+
+static bool shareHasPrevPage() { return(sharePage > 0); }
+
+static bool shareHasNextPage()
+{
+  return((sharePage + 1) * SHARE_PAGE_SIZE < netShareEntryCount());
+}
+
+// Rows in the browser: ".." (not at the root), 上一页, this page's files,
+// 下一页. Both page rows exist on every page so the list wraps around.
+static int shareRowCount()
+{
+  const int items = sharePageItems();
+  if(items <= 0 && netShareEntryCount() <= 0) return(shareAtRoot() ? 0 : 1);
+  return((shareAtRoot() ? 0 : 1) + 1 + items + 1);
+}
+
+// What a row is: 0 = file/folder (index in *entry), 1 = "..", 2 = 上一页,
+// 3 = 下一页.
+static int shareRowKind(int row, int *entry)
+{
+  int r = row;
+  if(!shareAtRoot())
+  {
+    if(r == 0) { if(entry) *entry = -1; return(1); }
+    r--;
+  }
+  if(r == 0) { if(entry) *entry = -1; return(2); }
+  r--;
+  if(r < sharePageItems())
+  {
+    if(entry) *entry = sharePage * SHARE_PAGE_SIZE + r;
+    return(0);
+  }
+  if(entry) *entry = -1;
+  return(3);
+}
+
+// Switch page; the cursor lands on the first file of the new page. Pages wrap:
+// one before the first is the last page, one past the last is the first.
+static void shareGotoPage(int page)
+{
+  const int total = netShareEntryCount();
+  const int pages = (total + SHARE_PAGE_SIZE - 1) / SHARE_PAGE_SIZE;
+  if(pages <= 0)
+  {
+    sharePage = 0;
+    shareCursor = 0;
+    return;
+  }
+  if(page < 0) page = pages - 1;
+  if(page >= pages) page = 0;
+  sharePage = page;
+  shareCursor = (shareAtRoot() ? 0 : 1) + 1;
+}
+
+// Last real file row of the current page (the 下一页 row trails it).
+static int shareLastFileRow()
+{
+  const int rows = shareRowCount();
+  int row = rows - 1;
+  int entry = -1;
+  while(row > 0 && shareRowKind(row, &entry) == 3) row--;
+  return(row < 0 ? 0 : row);
+}
+
+// Transient hint shown in the desktop status bar (set from the main task only).
+static char deskHint[64] = "";
+static uint32_t deskHintUntil = 0;
+
+static void setDeskHint(const char *text, uint32_t ms)
+{
+  strlcpy(deskHint, text, sizeof(deskHint));
+  deskHintUntil = millis() + ms;
+}
+
+static void setDeskHint(const char *text)
+{
+  setDeskHint(text, 2500);
+}
+
+// Queue an async directory change. The worker task owns the shared listing
+// while it runs, so the screen only shows 「读取中…」 until the poll in
+// netShareLoadingTick() returns. False = worker could not be created, the
+// caller falls back to the old blocking open.
+static bool shareRequestOpen(const String &path)
+{
+  shareLoading = true;                 // set first: the worker may start at once
+  if(netShareBrowseStart(path.c_str())) return(true);
+  shareLoading = false;
+  // 后台正在读另一个目录:本次点击直接忽略,绝不从界面任务并发碰 SMB。
+  if(netShareBrowseBusy()) return(true);
+  return(false);
+}
+
+// Total selectable rows: 网络收音机 + 播客 + Samba + WebDAV + Subsonic +
+// placeholders + 提示.
+static int netPlayDeskCount()
+{
+  return NETPLAY_HINT_ROW + 1;
+}
+
+static int netPlayExtraIndex(int idx)
+{
+  int rel = idx - NETPLAY_EXTRA_ROW;
+  return (rel >= 0 && rel < NETPLAY_EXTRA_COUNT) ? rel : -1;
+}
+
+  // Reset every 网络播放 overlay (called when the desktop is left).
+void netPlayDesktopReset()
+{
+  // R144：连接列表也算覆盖层，离开桌面/回主页时必须收起，否则它会一直压在
+  // 播放页和桌面概述前面（补 R134 引入的连接选择页）。
+  ncUiKind = -1;
+  shareConnKind = -1;
+  shareUi = false;
+  shareLoading = false;   // 离开桌面时放弃挂起的异步读取状态
+  podLoading = false;     // 订阅后台拉取的结果不再理会
+  // 浏览器关闭后不再需要目录列表和空闲的列目录任务，直接归还内存。
+  netShareTrimMemory(false);
+  stationUi = false;
+  stationLevel = 0;
+  stationGroup = 0;
+  // R191k: 离开网络播放桌面时停掉电视并收起电视列表。
+  if(netTvActive()) netTvExit();
+  tvUi = false;
+  tvLevel = 0;
+  tvGroup = 0;
+  subsonicUi = false;
+  subsonicLevel = 0;
+  subsonicCursor = 0;
+  subsonicPlaylist = -1;
+  playerUi = false;
+  sharePage = 0;
+  playerMenuUi = false;
+  playerVolUi = false;
+  playerCfgUi = 0;
+  playerInfoUi = false;
+  playerSysUi = false;
+  playerLogUi = false;
+  failInfoUi = false;
+  playerSeekUi = false;
+  seekMoved = false;
+  seekNote[0] = '\0';
+  podcastUi = false;
+  podcastLevel = 0;
+  qtfmUi = false;
+  qtfmLevel = 0;
+  qtfmCursor = 0;
+  qtfmGroup = 0;
+  recentUi = false;
+  recentCursor = 0;
+  favUi = false;
+  favCursor = 0;
+  searchUi = false;
+  searchReset();
+  // 「主页」是从设置面板直接回桌面，说明框必须一起收起：否则回到桌面时
+  // 「电台搜索」这一行的说明还张着，看着像没离开搜索页，还得再按一次返回。
+  searchHelpFocus = false;
+  searchHelpSel = -2;
+  netPlayHelpScroll = 0;
+  helpUi = false;
+  holdHintUi = 0;
+  playerMenuTop = 0;
+  // Both hold-menu timers are stored in /netradio.cfg (and editable from the
+  // web page), so every entry restores them and counts from now; a panel
+  // blanked by 熄屏 comes back on.
+  netBlankSec = (uint16_t)netRadioBlankSeconds();
+  netSleepMin = (uint16_t)netRadioSleepMinutes();
+  netPanelSet(false);
+  netBlankDue = millis() + (uint32_t)netBlankSec * 1000UL;
+  netSleepDue = millis() + (uint32_t)netSleepMin * 60000UL;
+}
+
+// Entering 网络播放 from the radio menu: start the Wi-Fi connection and hold
+// the desktop behind a prompt until the link is up or five seconds pass. If
+// Wi-Fi is already switched on the desktop opens straight away, without any
+// prompt; the prompt is only for the case where it has to be raised first.
+void netPlayEnterStart()
+{
+  netPlayDesktopReset();
+  // The network player (playlist in RAM + audio task) is not started at boot:
+  // it comes up here, the first time 网络播放 is opened.
+  netRadioStart();
+  // The desktop uses its own brightness; 0 in the config means "follow the
+  // radio's", so an untouched unit looks exactly like the receiver.
+  netBrightness = (uint8_t)netRadioBrightness();
+  ledcWrite(PIN_LCD_BL, netBrightness ? netBrightness : currentBrt);
+  const bool wifiWasOn = (WiFi.getMode() != WIFI_MODE_NULL);
+  // Remember the radio's Wi-Fi choice (关 / AP / 连接 ...) and restore it
+  // untouched when 网络播放 is left; the two sides never overwrite each other.
+  if(!netPlayWifiForced)
+  {
+    netPlaySavedWifiMode = wifiModeIdx;
+    netPlayWifiForced = true;
+  }
+  netAutoConnect();
+  // 进入网络播放时不再把所有订阅的集数都塞进后台下载队列：那会让 48KB 的探测
+  // 任务常驻、并在播放 SMB/网络文件时反复做 TLS 握手，内部堆被压到 20KB 级。
+  // 分组列表打开时按“当前可见行”请求数量（drawPodcastFeedList），足够用。
+  enterWaitUi = !wifiWasOn && (WiFi.status() != WL_CONNECTED);
+  enterWaitAt = millis();
+}
+
+//
+// FM Region Menu
+//
+const FMRegion fmRegions[] = {
+  // 50uS de-emphasis
+  { 0x1, "EU/JP/AU" },
+  // 75uS de-emphasis
+  { 0x2, "US" },
+};
+
+int getTotalFMRegions() { return(ITEM_COUNT(fmRegions)); }
+
+//
+// Mode Menu
+//
+
+const char *bandModeDesc[] = { "FM", "LSB", "USB", "AM" };
+
+int getTotalModes() { return(ITEM_COUNT(bandModeDesc)); }
+
+//
+// FM Stereo Menu
+//
+
+uint8_t fmStereoIdx = FM_STEREO_AUTO;
+const char *const fmStereoDesc[] = { "自动", "立体声", "单声道" };
+
+int getTotalFMStereoModes() { return(ITEM_COUNT(fmStereoDesc)); }
+
+bool audioClamp = true;
+
+uint8_t dspPatchesIdx = DSP_PATCHES_DEFAULT;
+
+//
+// Memory Menu
+//
+
+uint8_t memoryIdx = 0;
+Memory newMemory;
+
+// 存储电台 view: the popup menu that a 0.3 s hold opens to the right of the box
+// and the "save" / "move" sub-modes. The view returns to the menu it was
+// entered from after five seconds without any input. (使用说明 is not part of
+// this popup any more: it sits in the first-level menu, see MENU_HELP.)
+static bool memMenuUi = false;
+static int memMenuIdx = 0;
+static bool memSaveUi = false;      // 保存当前频率: cursor parked on an empty slot
+static bool memMoveUi = false;      // 移动电台: rotating carries the station
+static int memMoveFrom = -1;
+static bool memConfirmUi = false;   // 删除电台: 确认 / 取消 dialog
+static int memConfirmIdx = 1;       // 0 = 确认, 1 = 取消 (default: cancel)
+static uint16_t memParentCmd = CMD_MENU;
+static uint32_t memActivityAt = 0;
+// Menu the 使用说明 page returns to (main menu or the 收音机 shortcut list).
+static uint16_t helpParentCmd = CMD_MENU;
+
+static const char *const memMenuItems[] =
+{
+  "保存当前频率",
+  "删除电台",
+  "移动电台",
+  "关闭菜单",
+};
+#define MEM_MENU_COUNT ITEM_COUNT(memMenuItems)
+
+//
+// RDS Menu
+//
+
+uint8_t rdsModeIdx = 0;
+const RDSMode rdsMode[] =
+{
+  { RDS_PS, "PS"},
+  { RDS_PS | RDS_CT, "PS+CT" },
+  { RDS_PS | RDS_PI, "PS+PI" },
+  { RDS_PS | RDS_PI | RDS_CT, "PS+PI+CT" },
+  { RDS_PS | RDS_PI | RDS_RT | RDS_PT, "ALL-CT (EU)" },
+  { RDS_PS | RDS_PI | RDS_RT | RDS_PT | RDS_RBDS, "ALL-CT (US)" },
+  { RDS_PS | RDS_PI | RDS_RT | RDS_PT | RDS_CT, "ALL (EU)" },
+  { RDS_PS | RDS_PI | RDS_RT | RDS_PT | RDS_CT | RDS_RBDS, "ALL (US)" },
+  { RDS_OFF, "OFF"},
+};
+
+uint8_t getRDSMode() { return(rdsMode[rdsModeIdx].mode); }
+int getTotalRDSModes() { return(ITEM_COUNT(rdsMode)); }
+
+//
+// Sleep Mode Menu
+//
+
+uint8_t sleepModeIdx = SLEEP_LOCKED;
+const char *const sleepModeDesc[] =
+{ "锁定", "CPU 关闭", "CPU 睡眠", "BLE 待机" };
+
+int getTotalSleepModes() { return(ITEM_COUNT(sleepModeDesc)); }
+
+//
+// UTC Offset Menu
+// https://en.wikipedia.org/wiki/List_of_UTC_offsets
+// https://www.timeanddate.com/time/time-zones-interesting.html
+//
+// UTC+8 is index 28. The default used to be 8 (UTC-5, upstream's zone), which
+// made a freshly flashed unit show a clock 13 hours behind Beijing time until
+// the zone was picked by hand.
+uint8_t utcOffsetIdx = 28;
+const UTCOffset utcOffsets[] =
+{
+  { -12 * 4, "UTC-12" },
+  { -11 * 4, "UTC-11" },
+  { -10 * 4, "UTC-10" },
+  { -9 * 4 - 2, "UTC-9:30" },
+  { -9 * 4, "UTC-9" },
+  { -8 * 4, "UTC-8" },
+  { -7 * 4, "UTC-7" },
+  { -6 * 4, "UTC-6" },
+  { -5 * 4, "UTC-5" },
+  { -4 * 4, "UTC-4" },
+  { -3 * 4 - 2, "UTC-3:30" },
+  { -3 * 4, "UTC-3" },
+  { -2 * 4 - 2, "UTC-2:30" },
+  { -2 * 4, "UTC-2" },
+  { -1 * 4, "UTC-1" },
+  {  0 * 4, "UTC+0" },
+  {  1 * 4, "UTC+1" },
+  {  2 * 4, "UTC+2" },
+  {  3 * 4, "UTC+3" },
+  {  3 * 4 + 2, "UTC+3:30" },
+  {  4 * 4, "UTC+4" },
+  {  4 * 4 + 2, "UTC+4:30" },
+  {  5 * 4, "UTC+5" },
+  {  5 * 4 + 2, "UTC+5:30" },
+  {  5 * 4 + 3, "UTC+5:45" },
+  {  6 * 4, "UTC+6" },
+  {  6 * 4 + 2, "UTC+6:30" },
+  {  7 * 4, "UTC+7" },
+  {  8 * 4, "UTC+8" },
+  {  8 * 4 + 3, "UTC+8:45" },
+  {  9 * 4, "UTC+9" },
+  {  9 * 4 + 2, "UTC+9:30" },
+  { 10 * 4, "UTC+10" },
+  { 10 * 4 + 2, "UTC+10:30" },
+  { 11 * 4, "UTC+11" },
+  { 12 * 4, "UTC+12" },
+  { 12 * 4 + 3, "UTC+12:45" },
+  { 13 * 4, "UTC+13" },
+  { 13 * 4 + 3, "UTC+13:45" },
+  { 14 * 4, "UTC+14" },
+};
+
+int8_t getCurrentUTCOffset() { return(utcOffsets[utcOffsetIdx].offset); }
+int getTotalUTCOffsets() { return(ITEM_COUNT(utcOffsets)); }
+
+//
+// Date/Time Menu
+//
+enum DateTimeField
+{
+  DATETIME_YEAR,
+  DATETIME_MONTH,
+  DATETIME_DAY,
+  DATETIME_HOUR,
+  DATETIME_MINUTE,
+  DATETIME_SECOND,
+  DATETIME_FIELD_COUNT,
+};
+
+static const uint16_t dateTimeMaxYear = 2105;
+static uint8_t dateTimeField;
+static uint16_t dateTimeYear;
+static uint8_t dateTimeMonth;
+static uint8_t dateTimeDay;
+static uint8_t dateTimeHour;
+static uint8_t dateTimeMinute;
+static uint8_t dateTimeSecond;
+
+//
+// UI Layout Menu
+//
+uint8_t uiLayoutIdx = 0;
+const char *const uiLayoutDesc[] =
+{ "默认", "S-Meter" };
+
+int getTotalUILayouts() { return(ITEM_COUNT(uiLayoutDesc)); }
+
+//
+// USB Port Mode Menu
+//
+
+uint8_t usbModeIdx = USB_OFF;
+const char *const usbModeDesc[] =
+{ "关", "Ad hoc" };
+
+int getTotalUSBModes() { return(ITEM_COUNT(usbModeDesc)); }
+
+//
+// TCP Port Mode Menu
+//
+
+uint8_t tcpModeIdx = TCP_OFF;
+const char *const tcpModeDesc[] =
+{ "关", "Ad hoc" };
+
+int getTotalTCPModes() { return(ITEM_COUNT(tcpModeDesc)); }
+
+//
+// Bluetooth Mode Menu
+//
+
+uint8_t bleModeIdx = BLE_OFF;
+uint8_t bleModeMenuIdx = BLE_OFF;
+const char *const bleModeDesc[] =
+{ "关", "Ad hoc", "HID", "清除配对" };
+
+int getTotalBluetoothModes() { return(ITEM_COUNT(bleModeDesc)); }
+
+//
+// WiFi Mode Menu
+//
+
+uint8_t wifiModeIdx = NET_AP_CONNECT;
+const char *const wifiModeDesc[] =
+{ "关", "仅 AP", "AP+连接", "连接", "仅对时" };
+
+int getTotalWiFiModes() { return(ITEM_COUNT(wifiModeDesc)); }
+
+// Wi-Fi 菜单：先列五种模式，再是两个临时动作。两个临时动作都不会写进
+// wifiModeIdx，超时后由 Network.cpp 的看门狗恢复原来的模式。
+#define WIFI_MENU_TEMP_AP   5
+#define WIFI_MENU_TEMP_STA  6
+#define WIFI_MENU_BACK      7
+
+static const char *const wifiMenuNames[] =
+{
+  "关", "仅 AP", "AP+连接", "连接", "仅对时",
+  "临时热点", "临时连接", "返回",
+};
+
+static int8_t wifiMenuIdx = 0;
+
+//
+// Step Menu
+//
+
+// FM (Hz)
+static const Step fmSteps[] =
+{
+  {   10000, "10k",   1 },
+  {   50000, "50k",   5 },
+  {  100000, "100k", 10 },
+  {  200000, "200k", 20 },
+  { 1000000, "1M",   10 },
+};
+
+// SSB (Hz)
+static const Step ssbSteps[] =
+{
+  {    10, "10",  1  },
+  {    25, "25",  1  },
+  {    50, "50",  1  },
+  {   100, "100", 1  },
+  {   500, "500", 1  },
+  {  1000, "1k",  1  },
+  {  5000, "5k",  5  },
+  {  9000, "9k",  9  },
+  { 10000, "10k", 10 },
+};
+
+// AM (Hz)
+static const Step amSteps[] =
+{
+  {    1000, "1k",    1 },
+  {    5000, "5k",    5 },
+  {    9000, "9k",    9 },
+  {   10000, "10k",  10 },
+  {   50000, "50k",  10 },
+  {  100000, "100k", 10 },
+  { 1000000, "1M",   10 },
+};
+
+static const Step *steps[4] = { fmSteps, ssbSteps, ssbSteps, amSteps };
+static const uint8_t defaultStepIdx[4] = { 2, 5, 5, 1 };
+
+static int getLastStep(int mode)
+{
+  switch(mode)
+  {
+    case FM:  return(LAST_ITEM(fmSteps));
+    case LSB: return(LAST_ITEM(ssbSteps));
+    case USB: return(LAST_ITEM(ssbSteps));
+    case AM:  return(LAST_ITEM(amSteps));
+  }
+
+  return(0);
+}
+
+const Step *getCurrentStep()
+{
+  // Both indexes can come from NVS, so bound them before indexing steps[][]:
+  // a negative step (int8_t) was previously accepted here and read past the
+  // end of the row, and an unknown mode indexed past the mode dimension.
+  uint8_t mode = currentMode < getTotalModes() ? currentMode : FM;
+  int8_t  idx  = bands[bandIdx].currentStepIdx;
+  if(idx < 0 || idx > getLastStep(mode)) idx = defaultStepIdx[mode];
+
+  return(&steps[mode][idx]);
+}
+
+static uint8_t freqInputPos = 0;
+
+static uint8_t getDefaultFreqInputPos(int step)
+{
+  return (uint8_t)(log10(step) * 2);
+}
+
+void resetFreqInputPos()
+{
+  freqInputPos = getDefaultFreqInputPos(getCurrentStep()->step);
+}
+
+uint8_t getFreqInputPos()
+{
+  // FM highlighting starts at 10 kHz; AM/SSB highlighting starts at 1 Hz.
+  return freqInputPos - (currentMode == FM ? 8 : 0);
+}
+
+int getFreqInputStep()
+{
+  return (freqInputPos % 2 ? 5 : 1) * pow(10, freqInputPos / 2);
+}
+
+static uint8_t getMinFreqInputPos()
+{
+  return getDefaultFreqInputPos(steps[currentMode][0].step);
+}
+
+static uint8_t getMaxFreqInputPos()
+{
+  return (uint8_t)log10(getCurrentBand()->maximumFreq) * 2 - (currentMode == FM ? 2 : 0);
+}
+
+//
+// Bandwidth Menu
+//
+
+static const Bandwidth fmBandwidths[] =
+{
+  { 0, "Auto" }, // Automatic - default
+  { 1, "110k" }, // Force wide (110 kHz) channel filter.
+  { 2, "84k"  },
+  { 3, "60k"  },
+  { 4, "40k"  }
+};
+
+static const Bandwidth ssbBandwidths[] =
+{
+  { 4, "0.5k" },
+  { 5, "1.0k" },
+  { 0, "1.2k" },
+  { 1, "2.2k" },
+  { 2, "3.0k" },
+  { 3, "4.0k" }
+};
+
+static const Bandwidth amBandwidths[] =
+{
+  { 4, "1.0k" },
+  { 5, "1.8k" },
+  { 3, "2.0k" },
+  { 6, "2.5k" },
+  { 2, "3.0k" },
+  { 1, "4.0k" },
+  { 0, "6.0k" }
+};
+
+static const Bandwidth *bandwidths[4] =
+{
+  fmBandwidths, ssbBandwidths, ssbBandwidths, amBandwidths
+};
+
+static const uint8_t defaultBwIdx[4] = { 0, 4, 4, 4 };
+
+static int getLastBandwidth(int mode)
+{
+  switch(mode)
+  {
+    case FM:  return(LAST_ITEM(fmBandwidths));
+    case LSB: return(LAST_ITEM(ssbBandwidths));
+    case USB: return(LAST_ITEM(ssbBandwidths));
+    case AM:  return(LAST_ITEM(amBandwidths));
+  }
+
+  return(0);
+}
+
+static int8_t getCurrentBandwidthIdx()
+{
+  int8_t idx = bands[bandIdx].bandwidthIdx;
+  return(idx<0 || idx>getLastBandwidth(currentMode)? defaultBwIdx[currentMode] : idx);
+}
+
+const Bandwidth *getCurrentBandwidth()
+{
+  return(&bandwidths[currentMode][getCurrentBandwidthIdx()]);
+}
+
+static void setBandwidth()
+{
+  uint8_t idx = getCurrentBandwidth()->idx;
+
+  switch(currentMode)
+  {
+    case FM:
+      rx.setFmBandwidth(idx);
+      break;
+    case AM:
+      rx.setBandwidth(idx, 1);
+      break;
+    case LSB:
+    case USB:
+      // Set Audio
+      rx.setSSBAudioBandwidth(idx);
+      // If audio bandwidth selected is about 2 kHz or below, it is
+      // recommended to set Sideband Cutoff Filter to 0.
+      rx.setSSBSidebandCutoffFilter(idx==0 || idx==4 || idx==5? 0 : 1);
+      break;
+  }
+}
+
+// Seek mode. Pass true to toggle, false to return the current one
+uint8_t seekMode(bool toggle)
+{
+  static uint8_t mode = SEEK_DEFAULT;
+
+  mode = toggle ? (mode == SEEK_DEFAULT ? SEEK_SCHEDULE : SEEK_DEFAULT) : mode;
+
+  // Use normal seek on FM or if there is no schedule loaded
+  if(currentMode == FM || !eibiAvailable() || !clockAvailable())
+    return(SEEK_DEFAULT);
+
+  return(mode);
+}
+
+//
+// Utility functions to change menu values
+//
+
+static inline int min(int x, int y) { return(x<y? x:y); }
+
+static inline int wrap_range(int v, int enc, int vMin, int vMax)
+{
+  v += enc;
+  v  = v>vMax? vMin + (v - vMax - 1) % (vMax - vMin + 1) : v<vMin? vMax - (vMin - v - 1) % (vMax - vMin + 1) : v;
+  return(v);
+}
+
+static inline int clamp_range(int v, int enc, int vMin, int vMax)
+{
+  v += enc;
+  v  = v>vMax? vMax : v<vMin? vMin : v;
+  return(v);
+}
+
+static uint8_t dateTimeDaysInMonth(uint16_t year, uint8_t month)
+{
+  struct tm fields = {};
+  fields.tm_year = year - 1900;
+  // tm_mon is 0-based and the caller passes 1-based months, which is exactly
+  // what this needs: month N with mday 0 normalises to the last day of month
+  // N-1, i.e. the number of days in the requested month. Do not "fix" the
+  // off-by-one by subtracting elsewhere.
+  fields.tm_mon = month;
+  fields.tm_mday = 0;
+  mktime(&fields);
+  return(fields.tm_mday);
+}
+
+static void dateTimeInit()
+{
+  dateTimeField = DATETIME_YEAR;
+  dateTimeYear = dateTimeMonth = dateTimeDay = 0;
+  dateTimeHour = dateTimeMinute = dateTimeSecond = 0;
+
+  if(!clockAvailable()) return;
+
+  // Show local time, not UTC: the footer clock applies the same offset, so the
+  // two numbers on screen must agree. This page used to print gmtime_r() raw
+  // (UTC) next to a date that clockGetDate() had already shifted, which read
+  // 8 hours behind the footer and could even pair a local date with the
+  // previous day's UTC hour.
+  time_t now = time(NULL) + getCurrentUTCOffset() * 15 * 60;
+  struct tm fields;
+  gmtime_r(&now, &fields);
+  dateTimeHour = fields.tm_hour;
+  dateTimeMinute = fields.tm_min;
+  dateTimeSecond = fields.tm_sec;
+
+  // A time-only RDS update does not provide a usable date.
+  if(!clockGetDate(NULL, NULL, NULL, NULL)) return;
+
+  dateTimeYear = min(fields.tm_year + 1900, dateTimeMaxYear);
+  dateTimeMonth = fields.tm_mon + 1;
+  dateTimeDay = fields.tm_mday;
+}
+
+static void doDateTime(int16_t enc)
+{
+  bool dateMissing = dateTimeYear < CLOCK_MIN_YEAR || !dateTimeMonth || !dateTimeDay;
+  if(dateMissing)
+  {
+    dateTimeYear = CLOCK_MIN_YEAR;
+    dateTimeMonth = 1;
+    dateTimeDay = 1;
+    // The first step toward a higher value selects the minimum date value.
+    if(dateTimeField <= DATETIME_DAY && enc > 0) enc--;
+  }
+
+  switch(dateTimeField)
+  {
+    case DATETIME_YEAR:   dateTimeYear   = clamp_range(dateTimeYear,   enc, CLOCK_MIN_YEAR, dateTimeMaxYear);break;
+    case DATETIME_MONTH:  dateTimeMonth  = wrap_range(dateTimeMonth,  enc, 1, 12);break;
+    case DATETIME_DAY:    dateTimeDay    = wrap_range(dateTimeDay,    enc, 1, dateTimeDaysInMonth(dateTimeYear, dateTimeMonth));break;
+    case DATETIME_HOUR:   dateTimeHour   = wrap_range(dateTimeHour,   enc, 0, 23);break;
+    case DATETIME_MINUTE: dateTimeMinute = wrap_range(dateTimeMinute, enc, 0, 59);break;
+    case DATETIME_SECOND: dateTimeSecond = wrap_range(dateTimeSecond, enc, 0, 59);break;
+  }
+
+  // Keep the day valid when the month or year changes.
+  if(dateTimeField <= DATETIME_MONTH)
+    dateTimeDay = min(dateTimeDay, dateTimeDaysInMonth(dateTimeYear, dateTimeMonth));
+}
+
+static void clickDateTime(bool shortPress)
+{
+  if(!shortPress)
+  {
+    dateTimeField = (dateTimeField + 1) % DATETIME_FIELD_COUNT;
+    return;
+  }
+
+  uint32_t epoch;
+  if(clockUTCDateTimeToEpoch(dateTimeYear, dateTimeMonth, dateTimeDay,
+                            dateTimeHour, dateTimeMinute, dateTimeSecond, &epoch))
+  {
+    // The page edits local time now, so undo the offset before handing the
+    // value to the RTC, which always stores UTC. The offset is a whole number
+    // of quarter hours, so seconds are never rounded away.
+    int64_t utc = (int64_t)epoch - (int64_t)getCurrentUTCOffset() * 15 * 60;
+    if(utc > 0) clockSetEpoch((uint32_t)utc);
+  }
+
+  currentCmd = CMD_NONE;
+}
+
+//
+// Encoder input handlers
+//
+
+void doSelectDigit(int16_t enc)
+{
+  freqInputPos = clamp_range(freqInputPos, -enc, getMinFreqInputPos(), getMaxFreqInputPos());
+}
+
+//
+// 输入频率 小键盘：0..8 = 1..9，9 = 0，10 = 删除，11 = 确认，12 = 关闭菜单。
+//
+static char freqEntryBuf[8] = "";
+static uint8_t freqEntrySel = 0;
+static bool freqEntryReopen = false;    // 第一格逆时针关面板后，等一拍回开
+static uint32_t freqEntryReopenAt = 0;
+#define FREQ_ENTRY_CELLS 13
+
+static void doFreqEntry(int16_t enc)
+{
+  // R186：光标在框内 13 个格子间首尾循环（1..9 / 0 / 删 / 确 / 关闭菜单）。
+  // 旧逻辑用 clamp 到头停住，且"第一格逆时针"会关掉整个面板、顺时针一格
+  // 又重开，表现为光标"跑出框外、再点又跑回框内"。改为纯循环。
+  // 退出仍可用"关闭菜单"格、点"确"、或 5 秒无输入自动退出。
+  freqEntrySel = (uint8_t)wrap_range(freqEntrySel, enc, 0, FREQ_ENTRY_CELLS - 1);
+}
+
+// 频率输入面板刚在第一格被逆时针关掉后，1.5 秒内的顺时针一格重新打开
+// 面板并回到第一格；其余情况返回 false，交给正常的调谐处理。
+bool menuFreqEntryReopen(int16_t enc)
+{
+  if(!freqEntryReopen) return(false);
+  freqEntryReopen = false;
+  if(enc <= 0 || millis() - freqEntryReopenAt > 1500) return(false);
+  freqEntryBuf[0] = 0;
+  freqEntrySel = 0;
+  currentCmd = CMD_FREQENTRY;
+  return(true);
+}
+
+// 把输入的数字解释成频率（Hz）。输入不带小数点，所以按常用单位换算：
+// FM 用 10 kHz 为单位（8810 = 88.10 MHz），AM/SSB 用 kHz 为单位。
+// 当前波段不匹配时再试另一种换算并搜索所有波段，实现跨波段输入
+// （例如在 FM 下输入 14270 得到 14.270 MHz）。命中时 bandOut 返回目标
+// 波段下标，越界返回 0。
+static uint32_t freqEntryResolve(uint8_t *bandOut)
+{
+  if(bandOut) *bandOut = 0xFF;
+  if(!freqEntryBuf[0]) return 0;
+
+  const uint32_t v = (uint32_t)strtoul(freqEntryBuf, nullptr, 10);
+  if(!v) return 0;
+
+  const uint64_t cand[2] =
+  {
+    (currentMode == FM) ? (uint64_t)v * 10000ULL : (uint64_t)v * 1000ULL,
+    (currentMode == FM) ? (uint64_t)v * 1000ULL  : (uint64_t)v * 10000ULL
+  };
+
+  // 先看当前波段，两种换算都试。
+  const uint8_t cur = (uint8_t)min(bandIdx, getTotalBands() - 1);
+  for(uint8_t c = 0; c < 2; c++)
+  {
+    if(cand[c] < bands[cur].minimumFreq || cand[c] > bands[cur].maximumFreq) continue;
+    if(bandOut) *bandOut = cur;
+    return (uint32_t)cand[c];
+  }
+
+  // 再看其它波段，取范围最窄的那个（避免总是落到 ALL 宽波段）。
+  uint8_t best = 0xFF;
+  uint64_t bestSpan = 0, bestHz = 0;
+  for(uint8_t c = 0; c < 2; c++)
+  {
+    if(cand[c] > 0xFFFFFFFFULL) continue;
+    for(uint8_t i = 0; i < getTotalBands(); i++)
+    {
+      if(cand[c] < bands[i].minimumFreq || cand[c] > bands[i].maximumFreq) continue;
+      const uint64_t span = (uint64_t)bands[i].maximumFreq - bands[i].minimumFreq;
+      if(best == 0xFF || span < bestSpan)
+      {
+        best = i;
+        bestSpan = span;
+        bestHz = cand[c];
+      }
+    }
+  }
+  if(best == 0xFF) return 0;
+  if(bandOut) *bandOut = best;
+  return (uint32_t)bestHz;
+}
+
+// 输入过程中显示的解析结果，例如 8810 -> "88.10M"、14270 -> "14.270M"。
+static void freqEntryPreview(char *buf, size_t len)
+{
+  if(!freqEntryBuf[0])
+  {
+    snprintf(buf, len, " ");
+    return;
+  }
+
+  uint8_t idx = 0xFF;
+  uint32_t hz = freqEntryResolve(&idx);
+  if(!hz)
+  {
+    // 还组不成合法频率：按当前模式的单位先估一个，边输入边显示。
+    const uint32_t v = (uint32_t)strtoul(freqEntryBuf, nullptr, 10);
+    const uint64_t t = (currentMode == FM) ? (uint64_t)v * 10000ULL
+                                           : (uint64_t)v * 1000ULL;
+    hz = (t > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (uint32_t)t;
+  }
+
+  const bool fm = (idx != 0xFF) ? (bands[idx].bandMode == FM) : (currentMode == FM);
+  if(fm)
+    snprintf(buf, len, "%u.%02uM", (unsigned)(hz / 1000000),
+             (unsigned)((hz % 1000000) / 10000));
+  else if(hz >= 1000000)
+    snprintf(buf, len, "%u.%03uM", (unsigned)(hz / 1000000),
+             (unsigned)((hz % 1000000) / 1000));
+  else
+    snprintf(buf, len, "%uk", (unsigned)(hz / 1000));
+}
+
+static void applyFreqEntry()
+{
+  if(!freqEntryBuf[0])
+  {
+    statusShow("请输入频率", nullptr, 2000);
+    return;
+  }
+
+  uint8_t idx = 0xFF;
+  const uint32_t hz = freqEntryResolve(&idx);
+  if(!hz || idx == 0xFF)
+  {
+    statusShow("超出频率范围", nullptr, 2500);
+    return;
+  }
+
+  // 跨波段输入：先记住目标频率，再切换波段（会同步模式、带宽）。
+  if(idx != bandIdx)
+  {
+    bands[idx].currentFreq = hz;
+    selectBand(idx);
+  }
+  if(!updateFrequency(hz, false))
+  {
+    statusShow("超出频率范围", nullptr, 2500);
+    return;
+  }
+
+  prefsRequestSave(SAVE_SETTINGS | SAVE_BANDS);
+  freqEntryBuf[0] = 0;
+  freqEntrySel = 0;
+  currentCmd = CMD_NONE;
+}
+
+static void clickFreqEntry()
+{
+  if(freqEntrySel <= 9)
+  {
+    const char d = (freqEntrySel == 9) ? '0' : (char)('1' + freqEntrySel);
+    const size_t n = strlen(freqEntryBuf);
+    if(n < sizeof(freqEntryBuf) - 1)
+    {
+      freqEntryBuf[n] = d;
+      freqEntryBuf[n + 1] = 0;
+    }
+  }
+  else if(freqEntrySel == 10)
+  {
+    const size_t n = strlen(freqEntryBuf);
+    if(n) freqEntryBuf[n - 1] = 0;
+  }
+  else if(freqEntrySel == 11)
+    applyFreqEntry();
+  else
+  {
+    freqEntryBuf[0] = 0;
+    freqEntrySel = 0;
+    currentCmd = CMD_NONE;
+  }
+}
+
+void doVolume(int16_t enc)
+{
+  volume = clamp_range(volume, enc, 0, 63);
+  // R132：静音时转动编码器（或遥控器音量键）调音量，自动解除静音。
+  // 先更新 volume 再解除，muteOn() 内部的 volumeFade(volume) 会淡入到新音量。
+  if(enc && muteOn(MUTE_MAIN)) muteOn(MUTE_MAIN, false);
+  rx.setVolume(volume);
+  if(enc) prefsRequestSave(SAVE_SETTINGS);
+}
+
+static void clickVolume(bool shortPress)
+{
+  if(shortPress) muteOn(MUTE_MAIN, !muteOn(MUTE_MAIN)); else currentCmd = CMD_NONE;
+}
+
+static void clickSquelch(bool shortPress)
+{
+  if(shortPress)
+  {
+    if(currentSquelch[currentMode] & 0x7f)
+      currentSquelch[currentMode] &= 0x80;
+    else
+      currentSquelch[currentMode] ^= 0x80;
+    prefsRequestSave(SAVE_SETTINGS);
+  }
+  else
+  {
+    currentCmd = CMD_NONE;
+  }
+}
+
+static void clickSeek(bool shortPress)
+{
+  if(shortPress) seekMode(true); else currentCmd = CMD_NONE;
+}
+
+static void clickScan(bool shortPress)
+{
+  if(shortPress)
+  {
+    // Clear stale parameters
+    clearStationInfo();
+    rssi = snr = 0;
+    drawScreen();
+    drawMessage("扫频中...");
+    scanRun(currentFrequency, currentMode == FM ? 100000 : 10000);
+  }
+  else currentCmd = CMD_NONE;
+}
+
+static void doTheme(int16_t enc)
+{
+  themeIdx = wrap_range(themeIdx, enc, 0, getTotalThemes() - 1);
+  prefsRequestSave(SAVE_SETTINGS);
+}
+
+static void doUILayout(int16_t enc)
+{
+  uiLayoutIdx = uiLayoutIdx > LAST_ITEM(uiLayoutDesc) ? UI_DEFAULT : wrap_range(uiLayoutIdx, enc, 0, LAST_ITEM(uiLayoutDesc));
+  prefsRequestSave(SAVE_SETTINGS);
+}
+
+void doAvc(int16_t enc)
+{
+  // Only allow for AM and SSB modes
+  if(currentMode==FM) return;
+
+  // wrap_range expects to wrap a range of incremental numbers. avc instead is a range of all even numbers
+  int8_t newAvcIdx = wrap_range((isSSB() ? SsbAvcIdx : AmAvcIdx) / 2, enc, 12 / 2, 90 / 2) * 2;
+  if(isSSB())
+  {
+    SsbAvcIdx = newAvcIdx;
+    if(enc && ssbAvcHold)
+    {
+      ssbAvcHold = false;
+      rx.setSSBAutomaticVolumeControl(1);
+    }
+  }
+  else
+  {
+    AmAvcIdx = newAvcIdx;
+  }
+  rx.setAvcAmMaxGain(newAvcIdx);
+  if(enc) prefsRequestSave(SAVE_SETTINGS);
+}
+
+static void clickAvc(bool shortPress)
+{
+  if(shortPress && isSSB())
+  {
+    ssbAvcHold = !ssbAvcHold;
+    rx.setSSBAutomaticVolumeControl(!ssbAvcHold);
+  }
+  else currentCmd = CMD_NONE;
+}
+
+void doFmRegion(int16_t enc)
+{
+  FmRegionIdx = wrap_range(FmRegionIdx, enc, 0, LAST_ITEM(fmRegions));
+  if(currentMode==FM)
+    rx.setFMDeEmphasis(fmRegions[FmRegionIdx].value);
+  if(enc) prefsRequestSave(SAVE_SETTINGS);
+}
+
+//
+// Apply the stereo setting. The receiver blends down to mono on its
+// own as the signal gets worse, so forcing mono is a matter of moving
+// the blend thresholds out of reach. This has to run again after every
+// band change, because the FM tuner starts up with the defaults.
+//
+void applyFmStereo()
+{
+  if(currentMode!=FM) return;
+
+  if(fmStereoIdx==FM_STEREO_MONO)
+    rx.setFmStereoOff();
+  else if(fmStereoIdx==FM_STEREO_STEREO)
+    rx.setFmStereoForced();
+  else
+    rx.setFmStereoOn();
+}
+
+void doFmStereo(int16_t enc)
+{
+  fmStereoIdx = wrap_range(fmStereoIdx, enc, 0, LAST_ITEM(fmStereoDesc));
+  applyFmStereo();
+  if(enc) prefsRequestSave(SAVE_SETTINGS);
+}
+
+static uint8_t dspPatchSlots(uint8_t slots[PATCH_SET_COUNT + 1], uint8_t &selected)
+{
+  uint8_t count = 1;
+  slots[0] = DSP_PATCHES_DEFAULT;
+  selected = 0;
+  for(uint8_t slot = 1; slot <= PATCH_SET_COUNT; slot++)
+    if(patchesModes(slot))
+    {
+      if(slot == dspPatchesIdx) selected = count;
+      slots[count++] = slot;
+    }
+  return count;
+}
+
+static void doDspPatches(int16_t enc)
+{
+  uint8_t slots[PATCH_SET_COUNT + 1], selected;
+  uint8_t count = dspPatchSlots(slots, selected);
+  if(!patchesSelect(slots[wrap_range(selected, enc, 0, count - 1)]))
+    statusShow("补丁请求处理中", "请稍后再试");
+}
+
+void doCal(int16_t enc)
+{
+  if (currentMode == USB)
+    bands[bandIdx].usbCal = clamp_range(bands[bandIdx].usbCal, 10*enc, -MAX_CAL, MAX_CAL);
+  else if (currentMode == LSB)
+    bands[bandIdx].lsbCal = clamp_range(bands[bandIdx].lsbCal, 10*enc, -MAX_CAL, MAX_CAL);
+  // else: no calibration change for other modes
+
+  // If in SSB mode set the SI4732/5 BFO value
+  // This adjusts the BFO while in the calibration menu
+  if(isSSB())
+  {
+    updateFrequency(currentFrequency, true);
+    if(enc) prefsRequestSave(SAVE_CUR_BAND);
+  }
+}
+
+// Battery divider factor, in 0.01 steps. The measured voltage is shown below
+// the factor so the owner can trim it against a meter without leaving the menu.
+static void doBattCal(int16_t enc)
+{
+  if(!enc) return;
+  batterySetCalibration(batteryCalibration() + 0.01f * enc);
+  prefsRequestSave(SAVE_SETTINGS);
+}
+
+void doBrt(int16_t enc)
+{
+  currentBrt = clamp_range(currentBrt, 5*enc, 10, 255);
+  if(!sleepOn()) ledcWrite(PIN_LCD_BL, currentBrt);
+  if(enc) prefsRequestSave(SAVE_SETTINGS);
+}
+
+static void doSleep(int16_t enc)
+{
+  currentSleep = clamp_range(currentSleep, 5*enc, 0, 255);
+  prefsRequestSave(SAVE_SETTINGS);
+}
+
+// Both timers display their live countdown, so a turn starts from what the user
+// can see instead of from the original duration.
+static void doOffTimer(int16_t enc)
+{
+  if(!enc) return;
+  offTimerMinutes = clamp_range(offTimerRemainingMinutes(), 5 * enc, 0, 240);
+  offTimerRestart();
+  prefsRequestSave(SAVE_SETTINGS);
+}
+
+static void doStandbyTimer(int16_t enc)
+{
+  if(!enc) return;
+  standbyTimerMinutes = clamp_range(standbyTimerRemainingMinutes(), 5 * enc, 0, 240);
+  standbyTimerRestart();
+  prefsRequestSave(SAVE_SETTINGS);
+}
+
+static void doSleepMode(int16_t enc)
+{
+  sleepModeIdx = wrap_range(sleepModeIdx, enc, 0, LAST_ITEM(sleepModeDesc));
+  prefsRequestSave(SAVE_SETTINGS);
+}
+
+static void doUSBMode(int16_t enc)
+{
+  usbModeIdx = wrap_range(usbModeIdx, enc, 0, LAST_ITEM(usbModeDesc));
+  prefsRequestSave(SAVE_SETTINGS);
+}
+
+static void doTCPMode(int16_t enc)
+{
+  tcpModeIdx = wrap_range(tcpModeIdx, enc, 0, LAST_ITEM(tcpModeDesc));
+  prefsRequestSave(SAVE_SETTINGS);
+}
+
+static void doBleMode(int16_t enc)
+{
+  bleModeMenuIdx = wrap_range(bleModeMenuIdx, enc, 0, LAST_ITEM(bleModeDesc));
+}
+
+// Wi-Fi 菜单里旋转只移动光标，点按才执行（选模式或开临时连接）。
+static void doWiFiMode(int16_t enc)
+{
+  wifiMenuIdx = wrap_range(wifiMenuIdx, enc, 0, LAST_ITEM(wifiMenuNames));
+}
+
+static void clickBleMode(uint8_t mode, bool shortPress)
+{
+  currentCmd = CMD_NONE;
+  bleModeIdx = mode;
+  prefsRequestSave(SAVE_SETTINGS);
+  bleInit(mode);
+}
+
+static void clickWiFiMode(uint8_t item, bool shortPress)
+{
+  (void)shortPress;
+  // R191aw: 配置导入解析中或已写完等重启时不切 Wi-Fi 模式——netInit() 会
+  // 重建网络断开 AP，可能把正在导入的临时配置文件删掉。
+  if(backupImportBusy()) return;
+  currentCmd = CMD_NONE;
+
+  if(item <= NET_SYNC)
+  {
+    // 普通模式：存起来并立即生效，和原来的 Wi-Fi 行一致。
+    wifiModeIdx = item;
+    prefsRequestSave(SAVE_SETTINGS);
+    netInit(wifiModeIdx);
+    return;
+  }
+
+  if(item == WIFI_MENU_TEMP_AP)
+  {
+    netOpenAP();          // 90 秒无客户端恢复原模式
+    apInfoShow();         // 同时打开配网手册页，热点关闭时自动收起
+  }
+  else if(item == WIFI_MENU_TEMP_STA)
+    netTempConnect();     // 90 秒连不上网恢复原模式
+  // WIFI_MENU_BACK: currentCmd is already CMD_NONE, back to the settings list.
+}
+
+void doRDSMode(int16_t enc)
+{
+  rdsModeIdx = wrap_range(rdsModeIdx, enc, 0, LAST_ITEM(rdsMode));
+  if(currentMode==FM) rx.setRdsConfig(getRDSMode()!=RDS_OFF, 2, 2, 2, 2);
+  if(!(getRDSMode() & RDS_CT) && !ntpIsAvailable()) clockReset();
+  prefsRequestSave(SAVE_SETTINGS);
+}
+
+static void doUTCOffset(int16_t enc)
+{
+  utcOffsetIdx = wrap_range(utcOffsetIdx, enc, 0, LAST_ITEM(utcOffsets));
+  prefsRequestSave(SAVE_SETTINGS);
+}
+
+static void doZoom(int16_t enc)
+{
+  zoomMenu = !zoomMenu;
+  prefsRequestSave(SAVE_SETTINGS);
+}
+
+static void doScrollDir(int16_t enc)
+{
+  if(!enc) return;
+  // Follow the turn direction instead of toggling: a fast turn reports two
+  // counts at once, and toggling twice would leave the setting unchanged.
+  scrollDirection = enc > 0 ? 1 : -1;
+  prefsRequestSave(SAVE_SETTINGS);
+}
+
+// Two decoder tables cover the common mechanical encoders. Both are tuned so
+// that one mechanical detent produces exactly one step:
+//   half-step -> 30 detents / 15 pulses (stock encoder)
+//   full-step -> 20 detents / 20 pulses (e.g. EC11)
+static void doEncoderMode(int16_t enc)
+{
+  if(!enc) return;
+  // Same reason as doScrollDir(): step one entry towards the turn direction so
+  // a fast turn cannot toggle twice and end up back where it started.
+  int idx = encoderHalfStep ? 1 : 0;
+  idx = wrap_range(idx, (scrollDirection * enc) > 0 ? 1 : -1, 0, 1);
+  setEncoderHalfStep(idx == 1);
+  prefsRequestSave(SAVE_SETTINGS);
+}
+
+uint8_t doAbout(int16_t enc)
+{
+  static uint8_t aboutScreen = 0;
+  aboutScreen = clamp_range(aboutScreen, enc, 0, 2);
+  return aboutScreen;
+}
+
+bool tuneToMemory(const Memory *memory)
+{
+  // Must have frequency
+  if(!memory->freq) return(false);
+
+  // Must have valid band index
+  if(memory->band>=getTotalBands()) return(false);
+
+  // Band must contain frequency and modulation
+  if(!isMemoryInBand(&bands[memory->band], memory)) return(false);
+
+  // Must differ from the current band, frequency and modulation
+  if(memory->band==bandIdx && memory->freq==bands[bandIdx].currentFreq && memory->mode==bands[bandIdx].bandMode)
+    return(true);
+
+  // Use default step when changing modes
+  if(bands[memory->band].bandMode != memory->mode)
+    bands[memory->band].currentStepIdx = defaultStepIdx[memory->mode];
+
+  // Load frequency and modulation from memory slot
+  bands[memory->band].currentFreq = memory->freq;
+  bands[memory->band].bandMode    = memory->mode;
+
+  // Enable the new band
+  selectBand(memory->band);
+
+  // Switching bands must also save pending edits to the previous band.
+  prefsRequestSave(SAVE_SETTINGS | SAVE_BANDS);
+  return(true);
+}
+
+// The active VFO follows live tuning; capture it before saving or switching.
+VfoState vfos[2] = {};
+uint8_t vfoIdx = 0;
+bool vfoInitialized = false;
+
+VfoState captureVfo()
+{
+  const Band *band = getCurrentBand();
+  return {
+    currentFrequency,
+    (uint8_t)bandIdx, currentMode, band->currentStepIdx, getCurrentBandwidthIdx()
+  };
+}
+
+static bool validVfo(const VfoState &vfo)
+{
+  if(vfo.band>=getTotalBands() || vfo.mode>=getTotalModes()) return(false);
+  const Band &band = bands[vfo.band];
+  if((vfo.mode==FM) != (band.bandType==FM_BAND_TYPE)) return(false);
+  if(!isFreqInBand(&band, vfo.freq)) return(false);
+  return(vfo.stepIdx>=0 && vfo.stepIdx<=getLastStep(vfo.mode) &&
+         vfo.bandwidthIdx>=0 && vfo.bandwidthIdx<=getLastBandwidth(vfo.mode));
+}
+
+static void restoreVfo(bool drawLoadingPatch = true)
+{
+  const VfoState &vfo = vfos[vfoIdx];
+  Band &band = bands[vfo.band];
+  band.currentFreq = vfo.freq;
+  band.bandMode = vfo.mode;
+  band.currentStepIdx = vfo.stepIdx;
+  band.bandwidthIdx = vfo.bandwidthIdx;
+  selectBand(vfo.band, drawLoadingPatch);
+}
+
+void initVfo()
+{
+  if(vfoIdx<2 && validVfo(vfos[0]) && validVfo(vfos[1]))
+    restoreVfo(false);
+  else
+  {
+    selectBand(bandIdx, false);
+    vfoIdx = 0;
+    vfos[0] = vfos[1] = captureVfo();
+    prefsRequestSave(SAVE_CUR_BAND);
+  }
+  vfoInitialized = true;
+}
+
+static void clickVfo(bool shortPress)
+{
+  vfos[vfoIdx] = captureVfo();
+  if(shortPress)
+    vfos[vfoIdx ^ 1] = vfos[vfoIdx];
+  else
+  {
+    vfoIdx ^= 1;
+    restoreVfo();
+  }
+  // Save both bands: they may contain pending edits from before the switch.
+  prefsRequestSave(SAVE_SETTINGS | SAVE_BANDS);
+}
+
+// Nearest empty slot walking from `from` in direction `step` (wrapping).
+// Returns -1 when every slot holds a station.
+static int memoryEmptySlot(int from, int step)
+{
+  const int total = getTotalMemories();
+  for(int n = 0; n < total; n++)
+  {
+    const int idx = ((from + n * step) % total + total) % total;
+    if(!getMemory(idx).freq) return(idx);
+  }
+  return(-1);
+}
+
+static void doMemory(int16_t enc)
+{
+  memActivityAt = millis();
+
+  // The 删除 dialog, 保存 and 移动 only ever land on an empty slot, so a
+  // station can never be overwritten by accident.
+  if(memConfirmUi)
+  {
+    if(enc)
+      memConfirmIdx = wrap_range(memConfirmIdx, enc > 0 ? 1 : -1, 0, 1);
+    return;
+  }
+
+  if(memSaveUi || memMoveUi)
+  {
+    if(enc)
+    {
+      const int next = memoryEmptySlot(memoryIdx + (enc > 0 ? 1 : -1),
+                                       enc > 0 ? 1 : -1);
+      if(next >= 0) memoryIdx = next;
+    }
+    return;
+  }
+
+  if(memMenuUi)
+  {
+    if(enc)
+      memMenuIdx = wrap_range(memMenuIdx, enc > 0 ? 1 : -1, 0,
+                              MEM_MENU_COUNT - 1);
+    return;
+  }
+
+  // Station browsing skips empty slots: one used slot per detent, wrapping.
+  if(enc)
+  {
+    const int total = getTotalMemories();
+    int idx = memoryIdx;
+    for(int n = 0; n < total; n++)
+    {
+      idx = (idx + (enc > 0 ? 1 : -1) + total) % total;
+      if(getMemory(idx).freq)
+      {
+        memoryIdx = idx;
+        break;
+      }
+    }
+  }
+
+  Memory memory = getMemory(memoryIdx);
+  if(!tuneToMemory(&memory)) tuneToMemory(&newMemory);
+}
+
+// A click on the 存储电台 screen: answer the 删除 dialog, confirm a pending save or
+// move, run the selected popup action, or leave the memory view for the radio.
+static void clickMemory(uint8_t idx)
+{
+  memActivityAt = millis();
+
+  // Must have a valid index
+  if(idx>=getTotalMemories()) return;
+
+  // 删除 confirm dialog: only 确认 clears the slot, 取消 just closes it.
+  if(memConfirmUi)
+  {
+    if(memConfirmIdx == 0)
+    {
+      Memory m = getMemory(idx);
+      if(m.freq)
+      {
+        m.freq = 0;
+        m.name[0] = '\0';       // drop the label too: the slot is free again
+        setMemory(idx, m);
+        // Immediate: the card can be powered off right after the operation,
+        // and the usual 10 s idle debounce would lose the change.
+        prefsRequestSave(SAVE_MEMORIES, true);
+      }
+    }
+    memConfirmUi = false;
+    memMenuUi = false;
+    return;
+  }
+
+  // 保存当前频率: the cursor was parked on an empty slot, this click stores the
+  // tuned frequency there.
+  if(memSaveUi)
+  {
+    // The same frequency in another slot would only duplicate an entry: warn
+    // and drop the pending save instead of writing it.
+    for(int i = 0; i < getTotalMemories(); i++)
+    {
+      if(i != idx && getMemory(i).freq == currentFrequency)
+      {
+        char hint[40];
+        snprintf(hint, sizeof(hint), "槽 %02d 已存有该频率", i + 1);
+        memSaveUi = false;
+        statusShow("当前频率已存在", hint, 3000);
+        return;
+      }
+    }
+
+    Memory m = getMemory(idx);
+    m.freq = currentFrequency;
+    m.mode = currentMode;
+    m.band = bandIdx;
+    m.name[0] = '\0';          // an empty slot may still hold an old label
+    setMemory(idx, m);
+    // Immediate save: no 10 s idle wait, so a power-off right after the
+    // operation cannot lose it.
+    prefsRequestSave(SAVE_MEMORIES, true);
+    memSaveUi = false;
+    Memory saved = getMemory(idx);
+    if(!tuneToMemory(&saved)) tuneToMemory(&newMemory);
+    return;
+  }
+
+  // 移动电台: the station has been carried to an empty destination slot; this
+  // click drops it there (the source slot is left empty) and ends the mode.
+  if(memMoveUi)
+  {
+    if(memMoveFrom >= 0 && idx != memMoveFrom)
+    {
+      Memory from = getMemory(memMoveFrom);
+      setMemory(idx, from);
+      from.freq = 0;
+      from.name[0] = '\0';
+      setMemory(memMoveFrom, from);
+      // Immediate save: no 10 s idle wait, so a power-off right after the
+      // operation cannot lose it.
+      prefsRequestSave(SAVE_MEMORIES, true);
+    }
+    memMoveUi = false;
+    memMoveFrom = -1;
+    Memory moved = getMemory(idx);
+    if(!tuneToMemory(&moved)) tuneToMemory(&newMemory);
+    return;
+  }
+
+  if(memMenuUi)
+  {
+    switch(memMenuIdx)
+    {
+      case 0:   // 保存当前频率: jump to an empty slot, click there to store it
+      {
+        const int slot = memoryEmptySlot(idx, 1);
+        memMenuUi = false;
+        if(slot < 0)
+        {
+          statusShow("存储电台已满", "先删除一个电台再保存", 3000);
+          break;
+        }
+        memoryIdx = slot;
+        memSaveUi = true;
+        break;
+      }
+      case 1:   // 删除电台: ask first, 取消 is the default answer
+      {
+        if(getMemory(idx).freq)
+        {
+          memConfirmUi = true;
+          memConfirmIdx = 1;
+        }
+        else memMenuUi = false;
+        break;
+      }
+      case 2:   // 移动电台: rotate to an empty slot, click to drop it there
+        if(getMemory(idx).freq)
+        {
+          memMoveUi = true;
+          memMoveFrom = idx;
+          memMenuUi = false;
+        }
+        break;
+      default:  // 关闭菜单
+        memMenuUi = false;
+        break;
+    }
+    return;
+  }
+
+  // Menu closed: a click leaves the memory view for the radio.
+  currentCmd = CMD_NONE;
+}
+
+// 0.3 s hold on the 存储电台 screen: open the popup to the right of the box.
+void memoryMenuOpen()
+{
+  if(currentCmd != CMD_MEMORY) return;
+  memActivityAt = millis();
+  // While a save / move / delete dialog is pending the hold is the escape
+  // hatch: it cancels that instead of stacking a second menu on top.
+  if(memSaveUi || memMoveUi || memConfirmUi)
+  {
+    memSaveUi = false;
+    memMoveUi = false;
+    memMoveFrom = -1;
+    memConfirmUi = false;
+    return;
+  }
+  if(memMenuUi) return;
+  memMenuUi = true;
+  memMenuIdx = 0;
+}
+
+// Five seconds without input return to the menu the view was entered from.
+// Called every loop; `input` is any encoder / button activity this pass.
+bool memoryTick(bool input)
+{
+  if(currentCmd != CMD_MEMORY) return(false);
+  if(input)
+  {
+    memActivityAt = millis();
+    return(false);
+  }
+  if((uint32_t)(millis() - memActivityAt) < 5000) return(false);
+
+  memMenuUi = false;
+  memSaveUi = false;
+  memMoveUi = false;
+  memMoveFrom = -1;
+  memConfirmUi = false;
+  currentCmd = memParentCmd;
+  return(true);
+}
+
+// 输入频率：5 秒没有任何操作就自动退回到菜单，不应用输入。
+bool freqEntryTick(bool input)
+{
+  if(currentCmd != CMD_FREQENTRY) return(false);
+  static uint32_t lastAt = 0;
+  if(input)
+  {
+    lastAt = millis();
+    return(false);
+  }
+  if(!lastAt)
+  {
+    lastAt = millis();
+    return(false);
+  }
+  if((uint32_t)(millis() - lastAt) < 5000UL) return(false);
+
+  lastAt = 0;
+  freqEntryBuf[0] = 0;
+  freqEntrySel = 0;
+  currentCmd = CMD_MENU;
+  return(true);
+}
+
+void doStep(int16_t enc)
+{
+  uint8_t idx = bands[bandIdx].currentStepIdx;
+
+  idx = wrap_range(idx, enc, 0, getLastStep(currentMode));
+  bands[bandIdx].currentStepIdx = idx;
+
+  rx.setFrequencyStep(isSSB()? 0 : freqFromHz(steps[currentMode][idx].step, currentMode));
+
+  // Set seek spacing
+  if(currentMode==FM)
+    rx.setSeekFmSpacing(steps[currentMode][idx].spacing);
+  else
+    rx.setSeekAmSpacing(steps[currentMode][idx].spacing);
+  if(enc) prefsRequestSave(SAVE_CUR_BAND);
+}
+
+void doAgc(int16_t enc)
+{
+  if(currentMode==FM)
+    agcIdx = FmAgcIdx = wrap_range(FmAgcIdx, enc, 0, 27);
+  else if(isSSB())
+    agcIdx = SsbAgcIdx = wrap_range(SsbAgcIdx, enc, 0, 1);
+  else
+    agcIdx = AmAgcIdx = wrap_range(AmAgcIdx, enc, 0, 37);
+
+  // Process agcIdx to generate disableAgc and agcIdx
+  // agcIdx     0 1 2 3 4 5 6  ..... n    (n:    FM = 27, AM = 37, SSB = 1)
+  // agcNdx     0 0 1 2 3 4 5  ..... n -1 (n -1: FM = 26, AM = 36, SSB = 0)
+  // disableAgc 0 1 1 1 1 1 1  ..... 1
+
+  // if true, disable AGC; else, AGC is enabled
+  disableAgc = agcIdx>0? 1 : 0;
+  agcNdx     = agcIdx>1? agcIdx - 1 : 0;
+
+  // Configure SI4732/5 (if agcNdx = 0, no attenuation)
+  rx.setAutomaticGainControl(disableAgc, agcNdx);
+  if(enc) prefsRequestSave(SAVE_SETTINGS);
+}
+
+void doMode(int16_t enc)
+{
+  // This is our current mode for the current band
+  currentMode = bands[bandIdx].bandMode;
+
+  // Cannot change away from FM mode
+  if(currentMode==FM) return;
+
+  // Change AM/LSB/USB modes, do not allow FM mode
+  do
+    currentMode = wrap_range(currentMode, enc, 0, LAST_ITEM(bandModeDesc));
+  while(currentMode==FM);
+
+  // Save current band settings
+  bands[bandIdx].currentStepIdx = defaultStepIdx[currentMode];
+  bands[bandIdx].bandwidthIdx = defaultBwIdx[currentMode];
+  bands[bandIdx].bandMode = currentMode;
+
+  // Enable the new band
+  selectBand(bandIdx);
+  prefsRequestSave(SAVE_CUR_BAND);
+}
+
+void doSquelch(int16_t enc)
+{
+  uint8_t squelchParam = currentSquelch[currentMode] & 0x80;
+  uint8_t squelchValue = currentSquelch[currentMode] & 0x7f;
+  currentSquelch[currentMode] = squelchParam | clamp_range(squelchValue, enc, 0, 0x7f);
+  if(enc) prefsRequestSave(SAVE_SETTINGS);
+}
+
+void doSoftMute(int16_t enc)
+{
+  // Nothing to do if FM mode
+  if(currentMode==FM) return;
+
+  if(isSSB())
+    softMuteMaxAttIdx = SsbSoftMuteIdx = wrap_range(SsbSoftMuteIdx, enc, 0, 32);
+  else
+    softMuteMaxAttIdx = AmSoftMuteIdx = wrap_range(AmSoftMuteIdx, enc, 0, 32);
+
+  rx.setAmSoftMuteMaxAttenuation(softMuteMaxAttIdx);
+  if(enc) prefsRequestSave(SAVE_SETTINGS);
+}
+
+void doBand(int16_t enc)
+{
+  // Save current band settings
+  bands[bandIdx].bandMode = currentMode;
+
+  // Change band
+  bandIdx = wrap_range(bandIdx, enc, 0, LAST_ITEM(bands));
+
+  // Enable the new band
+  selectBand(bandIdx);
+  prefsRequestSave(SAVE_SETTINGS | SAVE_BANDS);
+}
+
+void doBandwidth(int16_t enc)
+{
+  uint8_t idx = bands[bandIdx].bandwidthIdx;
+
+  idx = wrap_range(idx, enc, 0, getLastBandwidth(currentMode));
+  bands[bandIdx].bandwidthIdx = idx;
+  setBandwidth();
+  if(enc) prefsRequestSave(SAVE_CUR_BAND);
+}
+
+//
+// Handle encoder input in menu
+//
+
+static void doMenu(int16_t enc)
+{
+  // 旋转时跳过被隐藏的项（「收音机」快捷项）。
+  const int n = ITEM_COUNT(menu);
+  const int step = (enc > 0) ? 1 : -1;
+  const int steps = (enc > 0) ? enc : -enc;
+  for(int k = 0; k < steps; k++)
+  {
+    int i = menuIdx;
+    for(int tries = 0; tries < n; tries++)
+    {
+      i = (i + step + n) % n;
+      if(!menuHidden(i)) break;
+    }
+    menuIdx = i;
+  }
+}
+
+static void clickMenu(int cmd, bool shortPress)
+{
+  if(menuHidden(cmd)) return;   // 隐藏项不可点击
+
+  // Remember where this menu was opened from: 存储电台 returns here after its
+  // five-second idle timeout.
+  const uint16_t parentCmd = currentCmd;
+
+  // No command yet
+  currentCmd = CMD_NONE;
+
+  switch(cmd)
+  {
+    case MENU_STEP:     currentCmd = CMD_STEP;      break;
+    case MENU_SEEK:     currentCmd = CMD_SEEK;      break;
+    case MENU_MODE:     currentCmd = CMD_MODE;      break;
+    case MENU_BW:       currentCmd = CMD_BANDWIDTH; break;
+    case MENU_AGC_ATT:  currentCmd = CMD_AGC;       break;
+    case MENU_BAND:     currentCmd = CMD_BAND;      break;
+    case MENU_SETTINGS: currentCmd = CMD_SETTINGS;  break;
+    // R151：软重启从「设置」里挪到主菜单，点一下直接弹确认框。
+    case MENU_REBOOT:   rebootAskOpen();            break;
+    case MENU_RADIO:    currentCmd = CMD_RADIO;     break;
+    case MENU_NETPLAY:
+      // Streaming needs the receiver's own internet connection: entering the
+      // desktop auto-switches an off/AP-only Wi-Fi mode to 连接 if credentials
+      // are saved (see netAutoConnect). A "正在打开WiFi连接……" prompt holds the
+      // screen until the link is up, or for five seconds at most.
+      currentCmd = CMD_NETPLAY;
+      netPlayEnterStart();
+      break;
+    case MENU_SQUELCH:  currentCmd = CMD_SQUELCH;   break;
+    case MENU_HELP:
+      // Full-page document; it returns to the list it was opened from.
+      helpParentCmd = (parentCmd == CMD_RADIO) ? CMD_RADIO : CMD_MENU;
+      currentCmd = CMD_HELP;
+      break;
+    case MENU_VOLUME:   currentCmd = CMD_VOLUME;    break;
+    // R191: 网络电视已从主菜单移到「网络播放」桌面（NETPLAY_TV_ROW），
+    // 入口见 clickNetPlay()；这里不再单独占一行。
+    case MENU_VFO:      clickVfo(shortPress);       break;
+
+    case MENU_FREQENTRY:
+      freqEntryBuf[0] = 0;
+      freqEntrySel = 0;
+      currentCmd = CMD_FREQENTRY;
+      break;
+
+    case MENU_MEMORY:
+      // 存储电台 returns to whichever menu it was opened from (main or 收音机).
+      memParentCmd = (parentCmd == CMD_RADIO) ? CMD_RADIO : CMD_MENU;
+      memMenuUi = false;
+      memSaveUi = false;
+      memMoveUi = false;
+      memMoveFrom = -1;
+      memConfirmUi = false;
+      currentCmd = CMD_MEMORY;
+      newMemory.freq  = currentFrequency;
+      newMemory.mode  = currentMode;
+      newMemory.band  = bandIdx;
+      doMemory(0);
+      break;
+
+    case MENU_SOFTMUTE:
+      // No soft mute in FM mode
+      if(currentMode!=FM) currentCmd = CMD_SOFTMUTE;
+      break;
+
+    case MENU_AVC:
+      // No AVC in FM mode
+      if(currentMode!=FM) currentCmd = CMD_AVC;
+      break;
+
+    case MENU_SCAN:
+      // Run a band scan around current frequency with the same
+      // step as scale resolution (10kHz for AM, 100kHz for FM)
+      currentCmd = CMD_SCAN;
+      clickScan(true);
+      break;
+  }
+}
+
+static void doSettings(int16_t enc)
+{
+  settingsIdx = wrap_range(settingsIdx, enc, 0, LAST_ITEM(settings));
+}
+
+static void clickSettings(int cmd, bool shortPress)
+{
+  // No command yet
+  currentCmd = CMD_NONE;
+
+  switch(cmd)
+  {
+    case MENU_BRIGHTNESS: currentCmd = CMD_BRT; break;
+    case MENU_CALIBRATION:
+      if(isSSB()) currentCmd = CMD_CAL;
+      break;
+    case MENU_BATTERYCAL: currentCmd = CMD_BATTCAL; break;
+    case MENU_THEME:      currentCmd = CMD_THEME;      break;
+    case MENU_UI:         currentCmd = CMD_UI;         break;
+    case MENU_RDS:        currentCmd = CMD_RDS;        break;
+    case MENU_DATETIME:
+      dateTimeInit();
+      currentCmd = CMD_DATETIME;
+      break;
+    case MENU_ZOOM:       currentCmd = CMD_ZOOM;       break;
+    case MENU_SCROLL:     currentCmd = CMD_SCROLL;     break;
+    case MENU_ENCODER:    currentCmd = CMD_ENCODER;    break;
+    case MENU_STANDBYTIMER: currentCmd = CMD_STBYTIMER; break;
+    case MENU_OFFTIMER:
+      if(shortPress) receiverShutdown();
+      else currentCmd = CMD_OFFTIMER;
+      break;
+    case MENU_SLEEP:      currentCmd = CMD_SLEEP;      break;
+    case MENU_SLEEPMODE:  currentCmd = CMD_SLEEPMODE;  break;
+    case MENU_UTCOFFSET:  currentCmd = CMD_UTCOFFSET;  break;
+    case MENU_USBMODE:    currentCmd = CMD_USBMODE;    break;
+    case MENU_TCPMODE:    currentCmd = CMD_TCPMODE;    break;
+    case MENU_BLEMODE:
+      bleModeMenuIdx = bleModeIdx;
+      currentCmd = CMD_BLEMODE;
+      break;
+    case MENU_WIFIMODE:
+      // 光标从当前模式开始，旋转选中，点按执行。
+      wifiMenuIdx = wifiModeIdx;
+      currentCmd = CMD_WIFIMODE;
+      break;
+    case MENU_FM_REGION:  currentCmd = CMD_FM_REGION; break;
+    case MENU_FM_STEREO:  currentCmd = CMD_FM_STEREO; break;
+    case MENU_DSP_PATCHES: currentCmd = CMD_DSP_PATCHES; break;
+    case MENU_ABOUT:      currentCmd = CMD_ABOUT;     break;
+#if RADIO_FW_UPDATE_MENU
+    case MENU_UPDATEFW:
+      updateFwIdx = 0;
+      currentCmd = CMD_UPDATEFW;
+      break;
+#endif
+
+    case MENU_LOADEIBI:
+      // 没联网就先开临时连接（90 秒连不上自动恢复原设置），联网后由主循环
+      // 调用 eibiTick() 开始下载。
+      eibiRequestLoad();
+      break;
+
+    case MENU_EIBI_MANUAL:
+      // 网页上传后立即换代并刷新当前频率；没台名时给出原因。
+      eibiManual();
+      break;
+  }
+}
+
+static void doRadioMenu(int16_t enc)
+{
+  radioMenuIdx = wrap_range(radioMenuIdx, enc, 0, LAST_ITEM(radioMenuIds));
+}
+
+static void clickRadioMenu(bool shortPress)
+{
+  // Navigation is press-length agnostic, like the settings list: any click
+  // enters the selected item, with the press length passed through so
+  // dual-action items behave exactly as they do from the main menu. Leave
+  // the list with the 返回 entry or the 10 s inactivity timeout.
+  if(radioMenuIds[radioMenuIdx] == RADIO_MENU_BACK)
+  {
+    currentCmd = CMD_NONE;
+    return;
+  }
+
+  clickMenu(radioMenuIds[radioMenuIdx], shortPress);
+}
+
+// 设置 sheet of the 网络播放 screens: rotation walks the rows, a click runs
+// the selected action. A 1.5 s hold on the knob opens it.
+enum
+{
+  PM_MAIN = 0,    // ←主页: back to the 网络播放 desktop (the source list)
+  PM_RADIO,       // ←收音机: leave 网络播放 for the receiver, radio config on
+  PM_VOL,         // volume sub-mode: rotate to adjust, click to finish
+  PM_BRI,         // 亮度: the network screens' own brightness
+  PM_BLANK,       // 熄屏: blank the panel, streaming keeps running
+  PM_SLEEP,       // 休眠: stop the stream, deep sleep (long press to wake)
+  PM_PLAY,
+  PM_PLAYER,      // 播放界面: jump to the now-playing page of the current item
+  PM_SEEK,        // 快进快退: ±5 s per detent, click / 5 s idle applies
+  PM_LOOP,
+  PM_THEME,       // 主题: the border colour of the network screens
+  PM_AUDIO,       // 音频输出: MAX98357 直推 / PCM5102+NS4160（0 不驱动附加脚，1 驱动）
+  PM_INFO,        // 文件属性: readout of the current file in the right pane
+  PM_FAV,         // 收藏当前: add the playing station / track to 我的收藏
+  PM_STOP,
+  PM_HELP,        // usage / status sheet (the old bottom status bar)
+  PM_SYSINFO,     // 系统信息: live resources / hardware readout in the right pane
+  PM_LOG,         // 运行日志: last errors / failures in the right pane
+  PM_REBOOT,      // 软重启: 确认框，默认「取消」，5 秒不动自动取消
+  PM_CLOSE,
+};
+#define PLAYER_MENU_COUNT   20
+#define PLAYER_MENU_VISIBLE 5
+
+// Hand the 快进快退 target to the player task and close the popup. Nothing is
+// seeked for a source the popup reported as unsupported (stations / idle).
+static void netSeekApply()
+{
+  if(playerSeekUi && !seekUnsupported && seekMoved)
+    netRadioSeekTo(seekTarget);
+  playerSeekUi = false;
+  seekMoved = false;
+  seekNote[0] = '\0';
+}
+
+// Leave 网络播放 for the receiver screen: the overlays are reset and the main
+// loop switches the SI4732 back on / stops the stream. Used by the hold-menu's
+// 收音机 entry.
+void netPlayRestoreRadioWifi()
+{
+  if(!netPlayWifiForced) return;
+  netPlayWifiForced = false;
+  wifiModeIdx = netPlaySavedWifiMode;
+  sysLog("wifi", "归还网络播放借用 mode=%d linked=%d",
+         (int)wifiModeIdx, WiFi.status() == WL_CONNECTED ? 1 : 0);
+  if(wifiModeIdx == NET_OFF)
+    netStop();
+  // R191d: 原先这里还有 `else if(wifiModeIdx != NET_CONNECT || 未连接) netInit()`。
+  // 保存模式默认是 NET_AP_CONNECT，导致每次退出网络播放（含从电视返回再退出）
+  // 都 netInit() 把 STA 拆掉重连一次，用户看到「WiFi 断一下」。现在 WiFi 若仍
+  // 连着就不动它——AP 热点开不开由 Network 的临时热点看门狗自行管理，不靠
+  // 这次恢复。只有 NET_OFF 或真正掉线才需要处理，掉线时 netTick 会自动重连。
+}
+
+static void retToRadio()
+{
+  // Wi-Fi is restored by the main loop right after netRadioStop(), so the
+  // stream task is shut down before the link disappears.
+  netPlayDesktopReset();
+  // The desktop's brightness belongs to the desktop: give the radio its own
+  // value back before the radio screen is drawn again.
+  ledcWrite(PIN_LCD_BL, currentBrt);
+  currentCmd = CMD_NONE;
+}
+
+// 网络播放 brightness: 10..255 in steps of 5, applied at once. Stored in
+// /netradio.cfg; the radio's own brightness is never touched.
+static void netBrightnessStep(int enc)
+{
+  int value = netBrightness ? netBrightness : currentBrt;
+  value = clamp_range(value, 5 * enc, 10, 255);
+  netBrightness = (uint8_t)value;
+  ledcWrite(PIN_LCD_BL, netBrightness);
+}
+
+// 循环 values: 0 一直循环 / 1 单曲循环 / 2 随机播放 / 3 顺序播放, wrapping like the other
+// knob-edited rows. Applied per detent; the click at the end stores it.
+static void netLoopStep(int enc)
+{
+  const int mode = wrap_range(netShareLoopMode(), enc, 0, NETSHARE_LOOP_ORDER);
+  if(mode != netShareLoopMode()) netShareApplyLoopMode(mode);
+}
+
+// 熄屏 values: 0 = off, then 5..90 s in 5 s steps.
+static void netBlankStep(int enc)
+{
+  const int idx = wrap_range(netBlankSec / 5, enc, 0, 18);
+  netBlankSec = (uint16_t)idx * 5;
+  if(netBlankSec) netBlankDue = millis() + (uint32_t)netBlankSec * 1000UL;
+  else netPanelSet(false);
+}
+
+// 休眠 values: 0 = off, 1 min, then 5..300 min in 5 min steps.
+static uint16_t netSleepValue(int idx)
+{
+  if(idx <= 0) return(0);
+  if(idx == 1) return(1);
+  return((uint16_t)(idx - 1) * 5);
+}
+
+static int netSleepIndex(uint16_t minutes)
+{
+  if(!minutes) return(0);
+  if(minutes <= 1) return(1);
+  return(minutes / 5 + 1);
+}
+
+static void netSleepStep(int enc)
+{
+  const int idx = wrap_range(netSleepIndex(netSleepMin), enc, 0, 61);
+  netSleepMin = netSleepValue(idx);
+  if(netSleepMin) netSleepDue = millis() + (uint32_t)netSleepMin * 60000UL;
+}
+
+// 休眠 expiry: stop the stream and switch the whole unit off into the lowest
+// power state the hardware has -- the same deep sleep as a long knob press.
+// Waking is a long press and a full restart, so the receiver comes back on the
+// stored band and volume. Never returns.
+static void netSleepNow()
+{
+  netPanelSet(false);
+  netRadioStop();
+  standbySleepEnter();
+}
+
+// 异步目录读取的结果:成功时切到第一页,失败时提示。返回 true = 需要重画。
+bool netShareLoadingTick()
+{
+  if(!shareLoading) return(false);
+  netShareDbgMark(110);
+  const int r = netShareBrowsePoll();
+  netShareDbgMark(111);
+  if(r == 0) return(false);            // 后台还在读取
+  shareLoading = false;
+  if(r == 1)
+  {
+    // 目录已经读出来: 立刻撤掉"Samba…（最长约20秒）"这类等待提示,
+    // 不再让它挂满 20 多秒.
+    deskHintUntil = 0;
+    sysLog("dbg", "界面列表 项%d 堆%uKB", netShareEntryCount(),
+           (unsigned)(ESP.getFreeHeap() / 1024));
+    netShareDbgMark(112);
+    shareGotoPage(0);
+    netShareDbgMark(113);
+  }
+  else
+    setDeskHint("打开目录失败");
+  return(true);
+}
+
+// Countdowns of the two timers, ticked from the main loop while the 网络播放
+// desktop is up. Returns true when the screen has to be redrawn.
+bool netPlayTimersTick()
+{
+  // A new playback failure opens the 播放失败 sheet once (it then stays up
+  // until the knob is clicked). Any open menu is closed so the sheet is not
+  // drawn under a half-finished overlay.
+  static uint32_t failSeen = 0;
+  const uint32_t failNow = netRadioFailSerial();
+  if(failNow != failSeen)
+  {
+    failSeen = failNow;
+    failInfoUi = true;
+    playerMenuUi = false;
+    playerVolUi = false;
+    playerCfgUi = 0;
+    helpUi = false;
+    return(true);
+  }
+  // R146：播放失败页弹出来之后，如果这次请求最终又出声了（连接慢、重试成功），
+  // 把失败页收掉，避免「错误页 + 正在播放」同时出现。
+  static uint32_t failClearSeen = 0;
+  const uint32_t failClearNow = netRadioFailClearSerial();
+  if(failClearNow != failClearSeen)
+  {
+    failClearSeen = failClearNow;
+    if(failInfoUi)
+    {
+      failInfoUi = false;
+      return(true);
+    }
+  }
+  // A podcast episode count arrived from the background probe: the group list
+  // shows it immediately, without waiting for the next knob turn.
+  static uint32_t podCountSeen = 0;
+  const uint32_t podCountNow = podcastCountSerial();
+  if(podCountNow != podCountSeen)
+  {
+    podCountSeen = podCountNow;
+    return(true);
+  }
+  // The 播客 episode list marks the episode on air; a skip or the automatic
+  // next episode has to move that marker without waiting for a knob turn.
+  static int podPlayingSeen = -1;
+  const int podPlayingNow = podcastPlaying();
+  if(podPlayingNow != podPlayingSeen)
+  {
+    podPlayingSeen = podPlayingNow;
+    return(true);
+  }
+  // 快进快退 popup: five seconds without input applies the position.
+  if(playerSeekUi && (uint32_t)(millis() - seekAt) >= 5000)
+  {
+    netSeekApply();
+    return(true);
+  }
+  // Entry prompt: open the desktop as soon as Wi-Fi is up, or after 5 s.
+  if(enterWaitUi)
+  {
+    if(WiFi.status() == WL_CONNECTED ||
+       (uint32_t)(millis() - enterWaitAt) >= 5000)
+    {
+      enterWaitUi = false;
+      return(true);
+    }
+    return(false);
+  }
+  if(netWakeRedraw)
+  {
+    netWakeRedraw = false;
+    return(true);
+  }
+  // R191aq: 电视播放期间不自动熄屏——直播画面要一直亮着。这里只挡「熄屏倒
+  // 计时到点自动关屏」，侧栏手动选「熄屏」走 netPanelSet(true) 仍然有效。
+  // 退出电视后从当前时刻重新起算，避免倒计时在这期间走完、一退出来就黑屏。
+  static bool tvBlankGuard = false;
+  const bool tvLive = netTvActive();
+  if(tvBlankGuard && !tvLive) netBlankKick();
+  tvBlankGuard = tvLive;
+  if(!tvLive && netBlankSec && !netPanelOff && (int32_t)(millis() - netBlankDue) >= 0)
+  {
+    netPanelSet(true);       // panel off, the stream keeps playing
+    return(true);
+  }
+  if(netSleepMin && (int32_t)(millis() - netSleepDue) >= 0)
+  {
+    netSleepMin = 0;
+    netSleepNow();
+    return(true);
+  }
+  return(false);
+}
+
+// 文件属性 / 系统信息 / 运行日志 / 使用说明 互斥：一次只显示一页。
+// 如果两页同时为真，返回一步后会露出上一次残留的那一页。
+static void closeReadouts()
+{
+  playerInfoUi = false;
+  playerSysUi = false;
+  playerLogUi = false;
+  helpUi = false;
+}
+
+static void activatePlayerMenu()
+{
+  switch(playerMenuIdx)
+  {
+    case PM_MAIN:
+      // Back to the 网络播放 desktop (the screen entered from the main menu);
+      // the stream keeps playing, only the overlays are closed.
+      netPlayDesktopReset();
+      break;
+    case PM_VOL:
+      playerVolUi = true;
+      setDeskHint("旋转调音量，点击完成", 4000);
+      break;
+    case PM_BRI:
+      playerCfgUi = 3;
+      setDeskHint("旋转调亮度，点击完成", 4000);
+      break;
+    case PM_BLANK:
+      playerCfgUi = 1;
+      setDeskHint("旋转调熄屏秒数，点击完成", 4000);
+      break;
+    case PM_SLEEP:
+      playerCfgUi = 2;
+      setDeskHint("旋转调休眠分钟，点击完成", 4000);
+      break;
+    case PM_RADIO:
+      // Back to the receiver: leaving CMD_NETPLAY powers the SI4732 again and
+      // stops the stream (see the desktop/radio hand-over in the main loop).
+      retToRadio();
+      break;
+    case PM_PLAY:
+      if(netRadioState() == NETRADIO_PLAYING)
+        netRadioTogglePause();
+      else if(netRadioCurrent() >= 0)
+        netRadioToggle(netRadioCurrent());   // station stopped: restart it
+      else if(subsonicPlayingTrack() >= 0)
+        subsonicPlayTrack(subsonicPlayingTrack());  // restart the track
+      else
+        netShareSkip(0);                     // idle: restart the current file
+      break;
+    case PM_PLAYER:
+      // 播放界面: jump straight to the now-playing page of whatever is playing
+      // (or paused) — 播客 / 网盘 / 推流 / 电台 all share that page. Closing the
+      // list overlays first, because they are drawn before playerUi.
+      playerMenuUi = false;
+      playerVolUi = false;
+      playerCfgUi = 0;
+      if(netRadioState() != NETRADIO_IDLE &&
+         netRadioFileOwner() != NETRADIO_OWNER_NONE)
+      {
+        stationUi = false;
+        podcastUi = false;
+        subsonicUi = false;
+        shareUi = false;
+        // R144：连接列表（ncUiKind）在 drawNetPlayPane 里比 playerUi 先判断，
+        // 只清 shareUi 会让「播放界面」被账号列表挡住，看着像点了没反应。
+        ncUiKind = -1;
+        // 其余会盖住播放页的覆盖层（蜻蜓、最近、收藏、搜索）一起收起。
+        qtfmUi = false;
+        recentUi = false;
+        favUi = false;
+        searchUi = false;
+        closeReadouts();
+        netPlayerEnter();
+      }
+      else
+        setDeskHint("当前没有播放器在播放", 4000);
+      break;
+    case PM_SEEK:
+    {
+      // Snapshot the position; the popup then only moves the target. Stations
+      // are live streams without a duration, so explain instead of seeking.
+      playerMenuUi = false;
+      playerVolUi = false;
+      playerCfgUi = 0;
+      playerSeekUi = true;
+      seekAt = millis();
+      seekMoved = false;
+      seekUnsupported = true;
+      seekTarget = 0;
+      seekDuration = 0;
+      seekNote[0] = '\0';
+      if(netRadioCurrent() >= 0)
+        strlcpy(seekNote, "网络电台不支持操作", sizeof(seekNote));
+      else if(netRadioState() != NETRADIO_PLAYING ||
+              netRadioFileOwner() == NETRADIO_OWNER_NONE)
+        strlcpy(seekNote, "没有正在播放的音频", sizeof(seekNote));
+      else
+      {
+        uint32_t dur = netRadioDuration();
+        const uint32_t bitrate = netRadioBitRate();
+        // Some files carry no duration header; size / bitrate is a good enough
+        // upper bound for the popup (the seek itself is byte based).
+        if(!dur && bitrate && netRadioFileSize())
+          dur = (uint32_t)((uint64_t)netRadioFileSize() * 8 / bitrate);
+        if(dur < 5 || bitrate == 0)
+          strlcpy(seekNote, "时长未知，无法快进", sizeof(seekNote));
+        else
+        {
+          seekUnsupported = false;
+          seekDuration = dur;
+          seekTarget = netRadioElapsed();
+          if(seekTarget > dur - 5) seekTarget = dur - 5;
+        }
+      }
+      break;
+    }
+    case PM_LOOP:
+      // Knob-edited like 音量 / 亮度: rotate to pick the mode, click to finish.
+      playerCfgUi = 4;
+      setDeskHint("旋转选循环模式，点击完成", 4000);
+      break;
+    case PM_THEME:
+      // Border colour of the 网络播放 screens: 赤橙黄绿青蓝紫.
+      playerCfgUi = 5;
+      setDeskHint("旋转选边框颜色，点击完成", 4000);
+      break;
+    case PM_AUDIO:
+      // 音频输出: 两种板型的供电/静音/功放使能脚不同，切换当场生效。
+      playerCfgUi = 6;
+      setDeskHint("旋转选板型，点击完成", 4000);
+      break;
+    case PM_INFO:
+      // Close the sheet and show the properties in the right pane. They stay
+      // there until the knob is clicked again (see clickNetPlay); rotating
+      // scrolls when the list is longer than one screen.
+      playerMenuUi = false;
+      playerVolUi = false;
+      playerCfgUi = 0;
+      closeReadouts();
+      searchUi = false;              // 离开搜索页，点击才不会继续被它吃掉
+      playerInfoUi = true;
+      fileInfoTop = 0;
+      break;
+    case PM_FAV:
+    {
+      // 收藏当前：电台存台名 + 台 URL；在线曲目存完整 URL（Subsonic 查询串、
+      // WebDAV 地址都原样留着）；Samba 文件存共享内路径，重播时由
+      // netSharePlayFav() 走 SMB 连接打开。
+      playerMenuUi = false;
+      playerVolUi = false;
+      playerCfgUi = 0;
+
+      const char *label = nullptr;
+      const char *path = nullptr;
+      int kind = NETRADIO_OWNER_NONE;
+      char favLabelBuf[FAV_LABEL_LEN];
+      char favPathBuf[FAV_PATH_LEN];   // 共享文件浏览时现拼共享内路径
+
+      // 光标优先：列表里选中的条目不用先播放就能收藏。电台列表、播客节目
+      // 列表、最近播放都一样；没有打开的列表时才退回「正在播放的那一路」。
+      if(stationUi && stationCursor >= 0 && stationCursor < netRadioCount())
+      {
+        label = netRadioName(stationCursor);
+        path = netRadioUrl(stationCursor);
+      }
+      else if(podcastUi && podcastLevel == 1)
+      {
+        // 播客页浏览时也能收藏：光标停在某一集上就存那一集的 RSS 音频地址，
+        // 不必先点开播放（原来只认「正在播放的电台/文件」，所以弹
+        // 「当前没有可收藏的内容」）。
+        int item = -1;
+        if(podcastEpisodeRowKind(podcastCursor, &item) == 0)
+        {
+          label = podcastTitle(item);
+          path = podcastItemUrl(item);
+          kind = NETRADIO_OWNER_PODCAST;
+        }
+      }
+      else if(recentUi && recentCursor >= 0 && recentCursor < recentCount())
+      {
+        label = recentLabel(recentCursor);
+        path = recentPath(recentCursor);
+        kind = recentKind(recentCursor);
+        // 共享文件在「最近播放」里存的是共享内路径（没有协议前缀），收藏
+        // 要按 Samba 记，回放才走 netSharePlayFav()。
+        if(kind == NETRADIO_OWNER_SHARE && path && strncmp(path, "http", 4) != 0)
+          kind = FAV_KIND_SMB;
+      }
+      else if(shareUi)
+      {
+        // 共享文件浏览：不用先播放就能收藏。Samba 存共享内路径（回放走
+        // netSharePlayFav），WebDAV 存拼好的完整 URL（与播放时同一套编码）。
+        int item = -1;
+        int backend = 0;
+        if(shareRowKind(shareCursor, &item) == 0 &&
+           netShareEntryFavPath(item, &backend, favPathBuf, sizeof(favPathBuf)))
+        {
+          const char *nm = netShareEntryName(item);
+          if(nm && nm[0] && netShareExtSupported(nm))
+          {
+            label = nm;
+            path = favPathBuf;
+            kind = (backend == NETSHARE_SMB) ? FAV_KIND_SMB
+                                             : NETRADIO_OWNER_SHARE;
+          }
+        }
+      }
+      else if(netRadioCurrent() >= 0)
+      {
+        label = netRadioName(netRadioCurrent());
+        path = netRadioUrl(netRadioCurrent());
+      }
+      else if(netRadioState() != NETRADIO_IDLE && netRadioFileLabel()[0])
+      {
+        label = netRadioFileLabel();
+        kind = netRadioFileOwner();
+        if(kind == NETRADIO_OWNER_SHARE && netRadioFileUrl()[0] == '\0')
+        {
+          kind = FAV_KIND_SMB;       // Samba 只有共享内路径，没有 http URL
+          path = netRadioFilePath();
+        }
+        else
+          path = netRadioFileUrl();
+      }
+
+      if(!label || !label[0] || !path || !path[0])
+      {
+        setDeskHint("当前没有可收藏的内容", 4000);
+        break;
+      }
+      strlcpy(favLabelBuf, label, sizeof(favLabelBuf));
+      const int r = favAdd(kind, favLabelBuf, path);
+      char hint[80];
+      if(r == 0)
+      {
+        snprintf(hint, sizeof(hint), "已收藏：%s", favLabelBuf);
+        setDeskHint(hint, 5000);
+      }
+      else if(r == 1) setDeskHint("已经在收藏里了", 4000);
+      else if(r == 2)
+      {
+        snprintf(hint, sizeof(hint), "收藏已满（%d 条），先删掉一些", (int)FAV_MAX);
+        setDeskHint(hint, 5000);
+      }
+      else            setDeskHint("这个条目没法收藏", 4000);
+      break;
+    }
+    case PM_HELP:
+      playerMenuUi = false;
+      playerVolUi = false;
+      helpPage = 0;
+      closeReadouts();
+      helpUi = true;
+      break;
+    case PM_SYSINFO:
+      // Live system readout in the right pane, like 文件属性 but refreshed by
+      // the main loop while it is on screen (旋转翻看, 点击关闭).
+      playerMenuUi = false;
+      playerVolUi = false;
+      playerCfgUi = 0;
+      closeReadouts();
+      searchUi = false;              // 离开搜索页，点击才不会继续被它吃掉
+      playerSysUi = true;
+      sysInfoTop = 0;
+      break;
+    case PM_LOG:
+      playerMenuUi = false;
+      playerVolUi = false;
+      playerCfgUi = 0;
+      closeReadouts();
+      searchUi = false;              // 同上
+      playerLogUi = true;
+      logTop = 0;
+      break;
+    case PM_REBOOT:
+      // 收起面板再弹确认框，避免「设置」盖在框上。
+      playerMenuUi = false;
+      playerVolUi = false;
+      playerCfgUi = 0;
+      rebootAskOpen();
+      break;
+    case PM_CLOSE: playerMenuUi = false; break;
+    case PM_STOP:
+      netRadioStop();
+      playerMenuUi = false;
+      playerVolUi = false;
+      playerUi = false;
+      // 停止后回收空闲的浏览任务(8KB 栈)；浏览器已关闭时连列表一起释放。
+      // 注意：这里必须先记住停止前的 shareUi——若当时人在播放页（shareUi 为
+      // false），上面这次 trim 会把列表一起释放掉，再把 shareUi 置 true 就会
+      // 得到一个「空目录 + 残留标题」的假浏览器（R50 那张花屏画面）。
+      {
+        const bool hadShare = shareUi;
+        // 停止播放只清播放状态，不动浏览列表：只要网盘还开着就把列表留着，
+        // 避免回到浏览页时只剩一个路径配「目录为空」（R54）。
+        netShareTrimMemory(hadShare || netShareActiveBackend() != 0);
+        // Subsonic 列表开着（或刚停的是 Subsonic 曲目）就留在它上面；只有
+        // 停止前确实在浏览列表、且列表还在时，才回到 Samba/WebDAV 浏览页。
+        if(!subsonicUi && !stationUi && !podcastUi && subsonicPlayingTrack() < 0 &&
+           hadShare && netShareEntryCount() > 0)
+          shareUi = true;
+      }
+      break;
+  }
+}
+
+// 进入播放页前记下当前层级，返回时据此只退一级。
+static void netPlayerEnter()
+{
+  playerBackMask = (shareUi ? 1 : 0) | (stationUi ? 2 : 0) |
+                   (podcastUi ? 4 : 0) | (subsonicUi ? 8 : 0) |
+                   (tvUi ? 16 : 0);   // R191k: bit4 = 电视频道列表
+  // R191ai / R191ar: 进入电视播放窗，左侧栏光标默认仍落在「音量」（现为索引 1）。
+  if(playerBackMask & 16)
+  {
+    tvBarSel = 1;
+    tvBarEditing = false;
+  }
+  playerUi = true;
+}
+
+// 编码器加速（R82）：enca 是驱动按转速放大后的格数。慢转返回 1 格，快转返回
+// 多格；方向一律以 enc 为准，防止回弹时符号不一致把光标顶回去。
+static int netStep(int16_t enc, int16_t enca)
+{
+  const int a = (int)enca;
+  if(a == 0 || (a > 0) != (enc > 0) || abs(a) < abs((int)enc)) return(enc);
+  return(a);
+}
+
+// 只读页（系统信息 / 运行日志 / 文件属性，R81）：慢转逐行，快转一次翻一屏。
+static int netPageStep(int16_t enc, int16_t enca, int rows)
+{
+  if(abs((int)enca) > abs((int)enc)) return(enc > 0 ? rows : -rows);
+  return(enc);
+}
+
+static void doNetPlay(int16_t enc, int16_t enca)
+{
+  // Panel blanked by the 熄屏 timer: the first knob movement only wakes it.
+  if(netPanelOff)
+  {
+    netPanelSet(false);
+    return;
+  }
+
+  // 播放失败 is read-only; 使用说明 flips between its two pages with the knob.
+  if(failInfoUi) return;
+
+  // Knob movement counts as activity for the 熄屏 countdown.
+  netBlankKick();
+
+  const int step = netStep(enc, enca);
+  // 数值行（音量 / 亮度 / 熄屏 / 休眠 / 循环 / 主题 / 快进快退）不跟随「滚动
+  // 方向」：分派处为了让列表和收音机一致取过一次负号，这里再还原一次，得到
+  // 物理转向 —— 顺时针永远是加数字、是快进，逆时针永远是减、是快退。
+  const int numStep = -scrollDirection * step;
+
+  if(helpUi)
+  {
+    if(enc) helpPage ^= 1;
+    return;
+  }
+
+  // 文件属性: rotating scrolls the list, a click closes it (clickNetPlay).
+  if(playerInfoUi)
+  {
+    if(enc)
+    {
+      // 慢转逐行，快转一次翻一屏（R81）。
+      // 顺时针（enc>0）内容往上走，和所有列表方向一致。
+      fileInfoTop -= netPageStep(enc, enca, 5);
+      if(fileInfoTop < 0) fileInfoTop = 0;
+      if(fileInfoTop >= fileInfoCount)
+        fileInfoTop = fileInfoCount > 0 ? fileInfoCount - 1 : 0;
+    }
+    return;
+  }
+
+  // 系统信息: the knob scrolls, a click closes it.
+  if(playerSysUi)
+  {
+    if(enc)
+    {
+      sysInfoTop -= netPageStep(enc, enca, 5);
+      if(sysInfoTop < 0) sysInfoTop = 0;
+      if(sysInfoTop >= sysInfoCount)
+        sysInfoTop = sysInfoCount > 0 ? sysInfoCount - 1 : 0;
+    }
+    return;
+  }
+
+  // 运行日志: the knob scrolls, a click closes it.
+  if(playerLogUi)
+  {
+    const int total = sysLogCount();
+    if(enc)
+    {
+      logTop -= netPageStep(enc, enca, 5);
+      if(logTop < 0) logTop = 0;
+      if(logTop >= total) logTop = total > 0 ? total - 1 : 0;
+    }
+    return;
+  }
+
+  // 快进快退: ±5 s per detent. Forward stops 5 s before the end (and says so);
+  // backward can reach the start. Unsupported sources ignore the knob.
+  if(playerSeekUi)
+  {
+    if(enc && !seekUnsupported)
+    {
+      // 快进快退是数值调节，不跟随「滚动方向」：顺时针永远是往前。
+      const int32_t maxPos = (int32_t)seekDuration - 5;
+      int32_t t = (int32_t)seekTarget + (int32_t)numStep * 5;
+      if(t > maxPos)
+      {
+        t = maxPos;
+        if(numStep > 0) strlcpy(seekNote, "到最后了", sizeof(seekNote));
+      }
+      else if(t < 0)
+        t = 0;
+      if(numStep < 0) seekNote[0] = '\0';
+      seekTarget = (uint32_t)(t < 0 ? 0 : t);
+      seekMoved = true;
+      seekAt = millis();
+    }
+    return;
+  }
+
+  // Control menu: sub-modes first, otherwise the knob walks the rows.
+  if(playerMenuUi)
+  {
+    playerMenuAt = millis();   // any knob movement keeps the menu open
+    if(playerVolUi)
+    {
+      // 音量不跟随「滚动方向」（和收音机一致：顺时针永远是变大）。
+      int v = netRadioVolume() + numStep;
+      if(v < 0) v = 0;
+      if(v > NETRADIO_VOL_MAX) v = NETRADIO_VOL_MAX;
+      if(v != netRadioVolume()) netRadioApplyVolume(v);
+      return;
+    }
+    if(playerCfgUi == 1)
+    {
+      netBlankStep(numStep);
+      return;
+    }
+    if(playerCfgUi == 2)
+    {
+      netSleepStep(numStep);
+      return;
+    }
+    if(playerCfgUi == 3)
+    {
+      netBrightnessStep(numStep);
+      return;
+    }
+    if(playerCfgUi == 4)
+    {
+      netLoopStep(numStep);
+      return;
+    }
+    if(playerCfgUi == 5)
+    {
+      // 主题: step through 赤橙黄绿青蓝紫, applied on the next draw.
+      int t = netRadioTheme() + numStep;
+      t %= NETRADIO_THEME_COUNT;
+      if(t < 0) t += NETRADIO_THEME_COUNT;
+      netRadioSetTheme(t);
+      return;
+    }
+    if(playerCfgUi == 6)
+    {
+      // 音频输出: 两种板型来回切，立即生效（切到静音态，下一轮按播放状态上电）。
+      int b = netRadioBoard() + numStep;
+      b %= 2;
+      if(b < 0) b += 2;
+      netRadioSetBoard(b);
+      return;
+    }
+
+    // 设置菜单的行走方向和外面的列表保持一致：顺时针转，选中项往上走。
+    playerMenuIdx = wrap_range(playerMenuIdx, -step, 0, PLAYER_MENU_COUNT - 1);
+    // Keep the selected row inside the visible window.
+    if(playerMenuIdx < playerMenuTop) playerMenuTop = playerMenuIdx;
+    if(playerMenuIdx >= playerMenuTop + PLAYER_MENU_VISIBLE)
+      playerMenuTop = playerMenuIdx - PLAYER_MENU_VISIBLE + 1;
+    return;
+  }
+
+  // R167：最近播放 / 我的收藏这两张列表，在 drawNetPlayPane 里排在 playerUi
+  // 之前画（recentUi 5382 / favUi 5384，先于 playerUi 5386），且点播后故意
+  // 不清自身 Ui 标志——R166 要留在列表页顶部显示信息条。于是 recentUi/favUi
+  // 与 playerUi 会同时为 true：画面是列表，但若旋钮分派把 playerUi 放前面，
+  // 一转就走 playerUi 的切歌分支（subsonicPlayTrack / netShareSkip），表现为
+  // 「旋到哪首播哪首」。所以这两张列表的光标处理必须排在 playerUi 之前，与
+  // 绘制顺序一致——列表可见时旋钮只移光标；进了播放页（recentUi/favUi 已
+  // false）才轮到 playerUi 切歌。（蜻蜓台表点播不设 playerUi，播客/网点播
+  // 后会清自身标志，都不受影响。）
+  // 最近播放: only moves the cursor; a click starts the item.
+  if(recentUi)
+  {
+    const int n = recentCount();
+    if(n > 0)
+    {
+      recentCursor -= step;
+      if(recentCursor < 0) recentCursor = 0;
+      if(recentCursor >= n) recentCursor = n - 1;
+    }
+    return;
+  }
+
+  // 我的收藏: only moves the cursor; a click starts the item.
+  if(favUi)
+  {
+    const int n = favCount();
+    if(n > 0)
+    {
+      favCursor -= step;
+      if(favCursor < 0) favCursor = 0;
+      if(favCursor >= n) favCursor = n - 1;
+    }
+    return;
+  }
+
+  // Now-playing screen: the knob skips to the previous / next track, for the
+  // Samba/WebDAV queue and for a Subsonic track alike (same behaviour as the
+  // 设置 sheet's 上一曲 / 下一曲 rows).
+  // (Volume lives in the hold-menu, so the knob is free for track changes.)
+  // 搜索页开着时（含刚在结果里点播了一台的情况），转动必须留给搜索页的
+  // 光标，不能落到播放页的"上一首/下一首"。退出搜索页后 playerUi 才接管。
+  if(playerUi && !searchUi)
+  {
+    if(enc == 0) return;
+    // R191ar: 电视播放窗左侧栏光标交互。非编辑态旋转在六项间移动光标
+    // （换台→音量→亮度→偏→返回→主页，与视觉顺序一致）；选中「换台」短按进入
+    // 编辑态后，旋转即可在组内切频道（代号变绿表示可调）。「偏」编辑态按 0.1 秒步进调音频偏移。
+    if((playerBackMask & 16) && netTvActive())
+    {
+      if(tvBarEditing)
+      {
+        // 编辑态：顺时针永远是加数值，和设置面板口径一致。
+        if(tvBarSel == 1)   // 音量（R191ar：索引随视觉顺序调整）
+        {
+          int v = netRadioVolume() + numStep;
+          if(v < 0) v = 0;
+          if(v > NETRADIO_VOL_MAX) v = NETRADIO_VOL_MAX;
+          if(v != netRadioVolume()) netRadioApplyVolume(v);
+        }
+        else if(tvBarSel == 2)  // 亮度
+          netBrightnessStep(numStep);
+        else if(tvBarSel == 3)  // 偏：音频偏移，±3.0 秒，0.1 秒一档（R191az）
+        {
+          int off = netRadioAudioOffset() + numStep;
+          if(off < -30) off = -30;
+          if(off > 30) off = 30;
+          netRadioSetAudioOffset((int8_t)off);
+          // R191az: 正偏移=视频延后（等效音频提前），同步视频延迟队列。
+          netTvVideoDelayApplyOffset((int8_t)off);
+        }
+        else if(tvBarSel == 0)  // 换：组内切频道
+        {
+          const int n = netTvGroupChannelCount(tvGroup);
+          if(n <= 0) return;
+          int pos = 0;
+          for(int i = 0; i < n; i++)
+            if(netTvChannelInGroup(tvGroup, i) == netTvCurrentChannel()) { pos = i; break; }
+          pos = wrap_range(pos, step, 0, n - 1);
+          const int idx = netTvChannelInGroup(tvGroup, pos);
+          tvCursor = idx;
+          if(idx >= 0 && idx != netTvCurrentChannel()) netTvPlayChannel(idx);
+        }
+        return;
+      }
+      tvBarSel = (int8_t)wrap_range(tvBarSel, -step, 0, 5);   // R191au: 六项（删熄屏）
+      return;
+    }
+    // 旋钮动作跟着「这一页是从哪个列表进来的」走，而不是跟着当前有没有声音走。
+    // 播客/Subsonic 的节目如果是 HE-AAC 之类解不了，播放失败后 owner 会归零，
+    // 老逻辑就掉到最后一行 netShareSkip()，把上次浏览 Samba/WebDAV 留下的
+    // 队列翻出来放歌——用户看到的就是「一转就跑到别的音乐上去」。
+    const int owner = netRadioFileOwner();
+    if(owner == NETRADIO_OWNER_PODCAST ||
+       ((playerBackMask & 4) && podcastCount() > 0))
+    {
+      podcastSkip(-step);
+      return;
+    }
+    if(owner == NETRADIO_OWNER_SUBSONIC || subsonicPlayingTrack() >= 0 ||
+       (playerBackMask & 8))
+    {
+      int next = subsonicPlayingTrack() - step;
+      if(subsonicPlayingTrack() < 0) next = subsonicCursor - step;   // 刚播失败
+      if(next >= 0 && next < subsonicTrackCount())
+      {
+        subsonicPlayTrack(next);
+        subsonicCursor = subsonicPlayingTrack() >= 0 ? subsonicPlayingTrack()
+                                                     : next;
+      }
+      return;
+    }
+    // 只有确实是从网盘进来（或网盘文件真的在播）才让旋钮切网盘队列。
+    if((playerBackMask & 1) || owner == NETRADIO_OWNER_SHARE)
+      netShareSkip(-step);
+    return;
+  }
+
+  // 选连接：只移动光标，点了才连。
+  if(ncUiKind >= 0)
+  {
+    const int n = ncCount(ncUiKind);
+    if(n > 0)
+    {
+      ncCursor -= step;
+      if(ncCursor < 0) ncCursor = 0;
+      if(ncCursor >= n) ncCursor = n - 1;
+    }
+    return;
+  }
+
+  // 蜻蜓FM: level 0 walks 下载行 + 分类, level 1 the stations of that group.
+  // Turning only moves the cursor; a click starts the station (a live stream
+  // should not be switched on every detent).
+  if(qtfmUi)
+  {
+    if(qtfmLevel == 0)
+    {
+      const int rows = qtfmGroupCount() + 1;
+      qtfmCursor -= step;
+      if(qtfmCursor < 0) qtfmCursor = 0;
+      if(qtfmCursor >= rows) qtfmCursor = rows - 1;
+      return;
+    }
+    const int n = qtfmGroupStationCount(qtfmGroup);
+    if(n <= 0)
+    {
+      qtfmLevel = 0;
+      return;
+    }
+    qtfmCursor -= step;
+    if(qtfmCursor < 0) qtfmCursor = 0;
+    if(qtfmCursor >= n) qtfmCursor = n - 1;
+    return;
+  }
+
+  // 网络收音机: first level = groups, second level = that group's stations.
+  // The knob only walks; the station under the cursor starts playing so the
+  // list behaves like a radio once a group is open.
+  if(stationUi)
+  {
+    if(stationLevel == 0)
+    {
+      const int groups = netRadioGroupCount();
+      if(groups <= 0) return;
+      stationGroup -= step;
+      if(stationGroup < 0) stationGroup = 0;
+      if(stationGroup >= groups) stationGroup = groups - 1;
+      return;
+    }
+
+    const int n = netRadioGroupStationCount(stationGroup);
+    if(n <= 0)
+    {
+      stationLevel = 0;
+      return;
+    }
+    int pos = 0;
+    for(int i = 0; i < n; i++)
+      if(netRadioStationInGroup(stationGroup, i) == stationCursor) { pos = i; break; }
+    pos -= step;
+    if(pos < 0) pos = 0;
+    if(pos >= n) pos = n - 1;
+    stationCursor = netRadioStationInGroup(stationGroup, pos);
+    if(stationCursor >= 0 && stationCursor != netRadioCurrent())
+      netRadioPlay(stationCursor);
+    return;
+  }
+
+  // R191k: 网络电视列表：分组层移动 tvGroup，频道层移动 tvCursor（不自动起播，
+  // 点频道才播）。播放窗里的换台已在上面 playerUi 分支处理。
+  if(tvUi)
+  {
+    if(tvLevel == 0)
+    {
+      const int groups = netTvGroupCount();
+      if(groups <= 0) return;
+      tvGroup -= step;
+      if(tvGroup < 0) tvGroup = 0;
+      if(tvGroup >= groups) tvGroup = groups - 1;
+      return;
+    }
+    const int n = netTvGroupChannelCount(tvGroup);
+    if(n <= 0) { tvLevel = 0; return; }
+    int pos = 0;
+    for(int i = 0; i < n; i++)
+      if(netTvChannelInGroup(tvGroup, i) == tvCursor) { pos = i; break; }
+    pos -= step;
+    if(pos < 0) pos = 0;
+    if(pos >= n) pos = n - 1;
+    tvCursor = netTvChannelInGroup(tvGroup, pos);
+    return;
+  }
+
+  // Subsonic: the encoder walks the playlist or track list (clamped).
+  if(subsonicUi)
+  {
+    const int rows = (subsonicLevel == 0) ? subsonicPlaylistCount()
+                                          : subsonicTrackCount();
+    if(rows > 0)
+    {
+      subsonicCursor -= step;
+      if(subsonicCursor < 0) subsonicCursor = 0;
+      if(subsonicCursor >= rows) subsonicCursor = rows - 1;
+    }
+    return;
+  }
+
+  // 播客: level 0 walks the subscriptions, level 1 the episodes (paged).
+  if(podcastUi)
+  {
+    if(podcastLevel == 0)
+    {
+      const int feeds = podcastFeedCount();
+      if(feeds <= 0 || !enc) return;
+      int c = podcastCursor - step;
+      if(c < 0) c = 0;
+      if(c >= feeds) c = feeds - 1;
+      podcastCursor = c;
+      return;
+    }
+
+    const int rows = podcastEpisodeRowCount();
+    if(rows <= 0 || !enc) return;
+    if(podcastCursor < 0) podcastCursor = 0;
+    if(podcastCursor >= rows) podcastCursor = rows - 1;
+    int item = -1;
+    const int kind = podcastEpisodeRowKind(podcastCursor, &item);
+    if(step < 0 && kind == 2)
+    {
+      podcastGotoPage(podcastPage + 1);   // the last page wraps to the first
+      return;
+    }
+    if(step > 0 && kind == 1)
+    {
+      podcastGotoPage(podcastPage - 1);   // the first page wraps to the last
+      podcastCursor = podcastEpisodeRowCount() - 2;   // last episode
+      return;
+    }
+    podcastCursor -= step;
+    if(podcastCursor < 0) podcastCursor = 0;
+    if(podcastCursor >= rows) podcastCursor = rows - 1;
+    return;
+  }
+
+  // Browser overlay: the encoder walks the file list. Continuing to turn on
+  // the 下一页 / 上一页 row flips the page, so a click is no longer needed
+  // (clicking those rows still works as before).
+  if(shareUi)
+  {
+    if(shareLoading) return;    // 列表正在后台重读,旋钮先不动作
+    const int rows = shareRowCount();
+    if(rows <= 0) return;
+    // Keep the cursor valid before asking what row it is (a reloaded listing
+    // can shrink it between two redraws).
+    if(shareCursor < 0) shareCursor = 0;
+    if(shareCursor >= rows) shareCursor = rows - 1;
+    int entry = -1;
+    const int kind = shareRowKind(shareCursor, &entry);
+
+    if(step < 0 && kind == 3)
+    {
+      shareGotoPage(sharePage + 1);   // the last page wraps to the first
+      return;
+    }
+    if(step > 0 && kind == 2)
+    {
+      shareGotoPage(sharePage - 1);   // the first page wraps to the last
+      shareCursor = shareLastFileRow();
+      return;
+    }
+
+    // Clamp (don't wrap): the list is drawn without wrap-around, so a
+    // cyclic cursor would look like the same entries repeating.
+    shareCursor -= step;
+    if(shareCursor < 0) shareCursor = 0;
+    if(shareCursor >= rows) shareCursor = rows - 1;
+    return;
+  }
+
+  // 电台搜索: the three levels form one closed loop. Turning at a boundary
+  // hands the focus to the next level instead of stopping at the edge.
+  if(searchUi)
+  {
+    if(!enc) return;
+
+    // 编码器按键在按下/松开时常常带一个误触脉冲（enc=±1）。刚点「选」进右侧
+    // 150 ms 内忽略转动，否则那个脉冲会立刻把光标又推回左侧，看起来像"点了没
+    // 跳过去"。只在 level 2 生效，键盘区的正常转动不受影响。
+    if(searchRowLevel == 2 && (uint32_t)(millis() - searchEnterMs) < 150)
+      return;
+
+    // Level 0 左滚动区 ↔ Level 3 右滚动区：两列首尾相接，越出一格就换到
+    // 另一列的对应端（转到顶再转从底部接上，反之亦然），一路转下去就在两列
+    // 之间来回画圈。键盘只能点击或短按进出，右半屏的电台列表与这里无关。
+    if(searchRowLevel == 0 || searchRowLevel == 3)
+    {
+      const int pos = searchRow - enc;
+      int q = pos / SEARCH_KEY_ROWS;
+      int r = pos % SEARCH_KEY_ROWS;
+      if(r < 0) { r += SEARCH_KEY_ROWS; q -= 1; }
+      if(q % 2 != 0)
+        searchRowLevel = (searchRowLevel == 0) ? 3 : 0;
+      searchRow = r;
+      return;
+    }
+
+    // Level 1: 键盘行内左右走。左越界回左侧滚动区；右越界进左半屏的
+    // 右滚动区（还是左半屏内部）；右半屏的电台列表只能点「选」进去。
+    if(searchRowLevel == 1)
+    {
+      const int newCol = searchCol + enc;
+      if(newCol >= SEARCH_KEY_COLS)
+      {
+        searchCol = SEARCH_KEY_COLS - 1;
+        searchRowLevel = 3;
+      }
+      else if(newCol < 0)
+        searchRowLevel = 0;
+      else
+        searchCol = newCol;
+      return;
+    }
+
+    // Level 3 已在上面和 Level 0 合并成闭环，这里不再单独处理。
+
+    // Level 2: the result list. 顺时针 = 往上（和左侧滚动区一致）。列表内部
+    // 首尾相接循环，转到底会回到第一台；不进左半屏——回左侧只能短按。
+    if(searchMatchCount > 0)
+    {
+      int c = (searchListCursor - step) % searchMatchCount;
+      if(c < 0) c += searchMatchCount;
+      searchListCursor = c;
+      // Follow-window: five rows stay visible, the window moves with the
+      // cursor instead of flipping a whole page.
+      if(searchListCursor < searchListScroll)
+        searchListScroll = searchListCursor;
+      else if(searchListCursor >= searchListScroll + SEARCH_KEY_ROWS)
+        searchListScroll = searchListCursor - (SEARCH_KEY_ROWS - 1);
+      if(searchListScroll > searchMatchCount - SEARCH_KEY_ROWS)
+        searchListScroll = searchMatchCount - SEARCH_KEY_ROWS;
+      if(searchListScroll < 0) searchListScroll = 0;
+      return;
+    }
+
+    // No match: six virtual slots. 到头同样夹住，不转回左侧。
+    {
+      const int c = searchListCursor - step;
+      if(c >= SEARCH_KEY_ROWS)
+        searchListCursor = SEARCH_KEY_ROWS - 1;
+      else if(c < 0)
+        searchListCursor = 0;
+      else
+        searchListCursor = c;
+      searchListScroll = 0;
+      return;
+    }
+  }
+
+  int total = netPlayDeskCount();
+  if(total > 0)
+  {
+    // 「电台搜索」这一行：没进说明框时，转动照常换菜单行；点进去以后，
+    // 转动只在框内上下移动，可以停在两个「点击进入搜索」按钮上。
+    if(netPlayDeskIdx == NETPLAY_SEARCH_ROW && searchHelpFocus)
+    {
+      int maxScroll = SEARCH_HELP_COUNT - SEARCH_HELP_ROWS;
+      if(maxScroll < 0) maxScroll = 0;
+
+      int sel = searchHelpSel - step;          // 顺时针往上
+      if(sel < -1) sel = -1;
+      if(sel > SEARCH_HELP_COUNT) sel = SEARCH_HELP_COUNT;
+      searchHelpSel = sel;
+
+      if(sel == -1)
+        netPlayHelpScroll = 0;
+      else if(sel == SEARCH_HELP_COUNT)
+        netPlayHelpScroll = maxScroll;
+      else
+      {
+        if(sel < netPlayHelpScroll) netPlayHelpScroll = sel;
+        if(sel >= netPlayHelpScroll + SEARCH_HELP_ROWS)
+          netPlayHelpScroll = sel - (SEARCH_HELP_ROWS - 1);
+      }
+      return;
+    }
+
+    // The left column cycles again, as before: past the bottom row it wraps
+    // back to 网络收音机.
+    netPlayDeskIdx = wrap_range(netPlayDeskIdx, -step, 0, total - 1);
+    // 从别的行转回来时说明从头开始看；「点击进入搜索」按钮默认不选中，
+    // 点一下编码器进说明框以后才高亮，这样能看出点没点。
+    if(netPlayDeskIdx == NETPLAY_SEARCH_ROW)
+    {
+      netPlayHelpScroll = 0;
+      searchHelpFocus = false;
+      searchHelpSel = -2;
+    }
+  }
+}
+
+// 蜻蜓FM 台表下载（阻塞）。先画提示再下载，完成后把光标放回第一组。
+static void qtfmDownloadFromUi(const char *what)
+{
+  if(WiFi.status() != WL_CONNECTED)
+  {
+    setDeskHint("WiFi 未连上，稍等几秒再试", 6000);
+    return;
+  }
+  setDeskHint(what, 90000);
+  drawScreen();
+  const bool ok = qtfmDownload();
+  deskHintUntil = 0;
+  if(!ok)
+  {
+    setDeskHint("电台列表下载失败：检查网络后重试", 6000);
+    return;
+  }
+  qtfmLevel = 0;
+  qtfmCursor = (qtfmGroupCount() > 0) ? 1 : 0;
+}
+
+// 电台搜索页的点击：左侧点字母输入，最后一行的「删 / 数英 / 退 / 选」各管
+// 一件事；光标在右侧时，点一下只退一步，回到左侧「选」键上（同行的最后一格）。
+// 单独成函数，好让 clickNetPlay 在播放器各浮层之前先把它消化掉。
+static void clickNetPlaySearch()
+{
+    if(searchRowLevel == 0)
+    {
+      searchRowLevel = 1;
+      searchCol = 0;
+      return;
+    }
+    if(searchRowLevel == 3)
+    {
+      // 点一下右滚动区：退到键盘最右一格，还在左半屏里。
+      searchRowLevel = 1;
+      searchCol = SEARCH_KEY_COLS - 1;
+      return;
+    }
+    if(searchRowLevel == 2)
+    {
+      // 右侧选中一台：直接播放并进播放页（网络电台和蜻蜓FM 都走这里）。
+      // 没有结果时维持原行为——退回同一行最右一格。
+      if(searchMatchCount > 0 && searchListCursor >= 0 &&
+         searchListCursor < searchMatchCount)
+      {
+        // 结果表已经按拼音排好序，光标第几个就是表里第几个。
+        const int hit = searchHits ? searchHits[searchListCursor].flat : -1;
+        if(hit >= 0)
+        {
+          if(searchItemPlay(hit))
+          {
+            netPlayerEnter();
+            return;
+          }
+          setDeskHint("WiFi 未连上，稍等几秒再试", 5000);
+          return;
+        }
+      }
+      int row = searchListCursor - searchListScroll;
+      if(row < 0) row = 0;
+      if(row >= SEARCH_KEY_ROWS) row = SEARCH_KEY_ROWS - 1;
+      searchRow = row;
+      searchCol = SEARCH_KEY_COLS - 1;
+      searchRowLevel = 1;
+      return;
+    }
+
+    const int pos = searchRow * SEARCH_KEY_COLS + searchCol;
+    const int len = (int)strlen(searchQuery);
+    if(pos < SEARCH_KEY_LETTERS)
+    {
+      char ch = 0;
+      if(searchDigitMode)
+      {
+        if(pos < 10) ch = (char)('0' + pos);
+      }
+      else
+        ch = searchKeys[pos];
+
+      if(!ch) return;                 // 数字模式下的空格子
+      if(len + 1 < (int)sizeof(searchQuery))
+      {
+        searchQuery[len] = ch;
+        searchQuery[len + 1] = '\0';
+      }
+    }
+    else if(pos == SEARCH_KEY_LETTERS)
+    {
+      if(len > 0) searchQuery[len - 1] = '\0';   // 删
+    }
+    else if(pos == SEARCH_KEY_LETTERS + 1)
+    {
+      // 数 / 英：只切换键盘布局，不动已输入的查询。
+      searchDigitMode = !searchDigitMode;
+      searchRow = 0;
+      searchCol = 0;
+      return;
+    }
+    else if(pos == SEARCH_KEY_LETTERS + 2)
+    {
+      searchUi = false;                          // 退：回到网络播放桌面
+      // 退出搜索页后「点击进入搜索」按钮恢复不选中。
+      searchHelpFocus = false;
+      searchHelpSel = -2;
+      return;
+    }
+    else if(pos == SEARCH_KEY_LETTERS + 3)
+    {
+      // 选：把光标交给右侧电台显示区。没有匹配台也照样进去（进去后是空区，
+      // 编码器只动右侧，键盘不再响应），这样左右两边彻底分开。
+      searchRowLevel = 2;
+      searchEnterMs = millis();
+      searchListScroll = 0;
+      if(searchMatchCount > 0)
+      {
+        if(searchListCursor < 0) searchListCursor = 0;
+        if(searchListCursor >= searchMatchCount)
+          searchListCursor = searchMatchCount - 1;
+        if(searchListCursor >= SEARCH_KEY_ROWS)
+          searchListScroll = searchListCursor - (SEARCH_KEY_ROWS - 1);
+      }
+      else
+        searchListCursor = SEARCH_KEY_ROWS - 1;   // 空区：绿块停在最后一行
+      return;
+    }
+    else
+      return;                      // blank cell in the last row
+    searchRescan();
+}
+
+// 订阅读完后进入节目列表（成功和「用旧列表」共用）。
+static void podcastOpenLoaded()
+{
+  deskHintUntil = 0;
+  podcastLevel = 1;
+  podcastPage = 0;
+  podcastCursor = 1;
+  // If this subscription is the one on air, open its page and put the
+  // cursor on the episode that is playing instead of episode 1.
+  const int playing = podcastPlaying();
+  if(netRadioFileOwner() == NETRADIO_OWNER_PODCAST && playing >= 0 &&
+     playing < podcastCount() && podcastPlayingFeed() == podcastFeedIndex())
+  {
+    podcastPage = playing / PODCAST_PAGE_SIZE;
+    podcastCursor = playing % PODCAST_PAGE_SIZE + 1;
+  }
+}
+
+// 后台订阅拉取的结果轮询；返回 true = 需要重画。
+bool netPlayPodcastTick()
+{
+  if(!podLoading) return(false);
+  const int r = podcastFetchTake();
+  if(!r) return(false);
+  podLoading = false;
+  if(r == 1)
+  {
+    if(podMode == 0)
+      podcastOpenLoaded();
+    else
+    {
+      deskHintUntil = 0;
+      podcastPage = 0;
+      podcastCursor = 1;
+    }
+    return(true);
+  }
+  if(podMode == 0 && podHadOld)
+  {
+    podcastOpenLoaded();                    // 旧列表还能看，先给它
+    return(true);
+  }
+  setDeskHint("播客读取失败：检查网络或订阅地址", 6000);
+  return(true);
+}
+
+// 网络共享：一个协议下存了多条连接时，先在右侧选连接（R120）。
+// 左侧菜单保持 Samba / WebDAV / Subsonic 三行不变。
+static void shareGotoPage(int page);
+
+static void netConnOpen(int ncKind)
+{
+  // R138：现在单条连接也要经过这里（先分组、再点内容），原来桌面路径上的
+  // WiFi / 内存闸要一并补上，否则低内存时会直接在界面任务上做网络 + 解析。
+  if(!WiFi.isConnected())
+  {
+    setDeskHint("WiFi 未连上，稍等几秒再试（进入网络播放会自动连）", 6000);
+    drawScreen();
+    return;
+  }
+  if(ESP.getFreeHeap() < 20000)
+  {
+    setDeskHint("内存不足，稍后再试", 6000);
+    drawScreen();
+    return;
+  }
+
+  if(ncKind == NC_KIND_SUB)
+  {
+    setDeskHint("Subsonic 读取歌单…", 20000);
+    drawScreen();
+    if(subsonicFetchPlaylists())
+    {
+      deskHintUntil = 0;
+      subsonicUi = true;
+      stationUi = false;
+      podcastUi = false;
+      shareUi = false;
+      subsonicLevel = 0;
+      subsonicCursor = 0;
+      subsonicPlaylist = -1;
+    }
+    else
+      setDeskHint("Subsonic 连接失败：检查服务器/账号", 8000);
+    return;
+  }
+
+  const int backend = (ncKind == NC_KIND_SMB) ? NETSHARE_SMB : NETSHARE_DAV;
+  const char *name = (ncKind == NC_KIND_SMB) ? "Samba" : "WebDAV";
+  char wait[48];
+  snprintf(wait, sizeof(wait), "%s…（最长约20秒）", name);
+  setDeskHint(wait, 25000);
+  drawScreen();
+
+  // R155：换连接前先丢掉上一份目录，读失败时也不会把上个账号的列表留在屏上。
+  netShareTrimMemory(false);
+  if(netShareBrowseBegin(backend))
+  {
+    shareUi = true;
+    stationUi = false;
+    podcastUi = false;
+    subsonicUi = false;
+    shareLoading = netShareBrowsePending();
+    if(!shareLoading) deskHintUntil = 0;
+    shareGotoPage(0);
+    return;
+  }
+  const char *why = netShareLastError();
+  snprintf(wait, sizeof(wait), "%s 连接失败：%s", name,
+           (why && why[0]) ? why : "详见运行日志");
+  setDeskHint(wait, 6000);
+}
+
+static int recentOnAirRow();  // R183: 前向声明，点击与图标绘制共用同一判断
+
+static void clickNetPlay(bool shortPress)
+{
+  // Panel blanked by the 熄屏 timer: the click only wakes it.
+  if(netPanelOff)
+  {
+    netPanelSet(false);
+    return;
+  }
+
+  // A click counts as activity for the 熄屏 countdown.
+  netBlankKick();
+
+  // 文件属性 / 系统信息 / 运行日志 是最上层浮层，画在所有页面之上，所以
+  // 点击必须先给它们。放在搜索页判断之前：从搜索页点播后进来看日志时
+  // searchUi 可能还开着，否则点击会被搜索页吃掉，日志页永远关不掉。
+  if(playerInfoUi || playerSysUi || playerLogUi)
+  {
+    playerInfoUi = false;
+    playerSysUi = false;
+    playerLogUi = false;
+    return;
+  }
+
+  // 搜索页是全屏的：它开着时点击默认交给它，否则短按会“没反应/退不回去”。
+  // 但长按弹出的设置面板（以及说明/详情页）画在搜索页之上，属于更上层的
+  // 浮层，点击必须先给它们，不然菜单里的「主页 / 主菜单」点了也执行不了。
+  if(searchUi && !playerMenuUi && !helpUi && !failInfoUi)
+  {
+    clickNetPlaySearch();
+    return;
+  }
+
+  // The 使用说明 sheet closes on any click.
+  if(helpUi)
+  {
+    helpUi = false;
+    return;
+  }
+
+  // 播放失败 details: any click closes the sheet.
+  if(failInfoUi)
+  {
+    failInfoUi = false;
+    return;
+  }
+
+  // 最近播放: a click on the highlighted entry replays it. 电台 entries are
+  // matched by URL against the current playlist (it may have been refreshed);
+  // the other sources keep a self-contained URL.
+  // R180：设置面板（长按弹出的 playerMenuUi）画在列表之上，打开时点击必须
+  // 归它处理；R166 故意让点播后 recentUi 不清，若这里不加守卫，点设置菜单
+  // 任何一项都会先被本分支吃掉（重新点播或 return），表现为「菜单点不动」。
+  // 转动侧 doNetPlay() 早已把 playerMenuUi 排在 recentUi 之前，这里补上同一
+  // 口径；设置关闭时本分支行为完全不变。
+  if(recentUi && !playerMenuUi)
+  {
+    const int n = recentCount();
+    if(n <= 0 || recentCursor < 0 || recentCursor >= n) return;
+    // R183：点当前正在播/已暂停的那一条 → 切换暂停，而不是重新点播。
+    // 和电台台表 searchItemPlay()/drawRecentPane 口径一致。连接中不动作，
+    // 避免重复建流；图标 ▶/⏸ 由 netRadioPaused() 驱动，会跟着翻。
+    if(recentCursor == recentOnAirRow())
+    {
+      if(netRadioState() == NETRADIO_PLAYING) netRadioTogglePause();
+      return;
+    }
+    const int kind = recentKind(recentCursor);
+    const char *path = recentPath(recentCursor);
+    const char *label = recentLabel(recentCursor);
+
+    if(kind == NETRADIO_OWNER_NONE)
+    {
+      int hit = -1;
+      for(int i = 0; i < netRadioCount(); i++)
+        if(strcmp(netRadioUrl(i), path) == 0) { hit = i; break; }
+      if(hit < 0)
+      {
+        setDeskHint("这个电台已不在列表里", 3000);
+        return;
+      }
+      netRadioPlay(hit);
+      stripSrc = STRIP_SRC_RECENT;      // R166：信息条显示在这张最近播放列表上
+      stripSrcGroup = -1;
+      netPlayerEnter();
+      return;
+    }
+    if(kind == NETRADIO_OWNER_SHARE && strncmp(path, "http", 4) != 0)
+    {
+      setDeskHint("Samba 文件请从 Samba 浏览里打开", 3000);
+      return;
+    }
+
+    const char *user = nullptr, *pass = nullptr;
+    if(kind == NETRADIO_OWNER_SHARE)
+    {
+      user = netShareDavUser();
+      pass = netShareDavPass();
+    }
+    netRadioPlayUrl(path, user, pass, label, 0, true, kind);
+    stripSrc = STRIP_SRC_RECENT;        // R166：信息条显示在这张最近播放列表上
+    stripSrcGroup = -1;
+    netPlayerEnter();
+    return;
+  }
+
+  // 我的收藏: a click plays the highlighted entry. 电台 still matches by URL
+  // so the desktop keeps its station selection; WebDAV keeps the saved URL and
+  // picks up the current account; Samba replays through the share connection.
+  // R180：同 recentUi，设置面板打开时不要让收藏列表先吞掉点击。
+  if(favUi && !playerMenuUi)
+  {
+    if(favCursor < 0 || favCursor >= favCount()) return;
+    const int kind = favKind(favCursor);
+    const char *path = favPath(favCursor);
+    const char *label = favLabel(favCursor);
+
+    if(kind == FAV_KIND_SMB)
+    {
+      if(!netSharePlayFav(NETSHARE_SMB, path))
+      {
+        setDeskHint("Samba 连接失败：检查共享设置", 4000);
+        return;
+      }
+      stripSrc = STRIP_SRC_FAV;         // R166：信息条显示在这张收藏列表上
+      stripSrcGroup = -1;
+      netPlayerEnter();
+      return;
+    }
+    if(kind == NETRADIO_OWNER_NONE)
+    {
+      int hit = -1;
+      for(int i = 0; i < netRadioCount(); i++)
+        if(strcmp(netRadioUrl(i), path) == 0) { hit = i; break; }
+      if(hit >= 0)
+        netRadioPlay(hit);
+      else
+        netRadioPlayUrl(path, nullptr, nullptr, label, 0, true, NETRADIO_OWNER_NONE);
+      stripSrc = STRIP_SRC_FAV;         // R166：信息条显示在这张收藏列表上
+      stripSrcGroup = -1;
+      netPlayerEnter();
+      return;
+    }
+
+    const char *user = nullptr, *pass = nullptr;
+    if(kind == NETRADIO_OWNER_SHARE)
+    {
+      user = netShareDavUser();
+      pass = netShareDavPass();
+    }
+    netRadioPlayUrl(path, user, pass, label, 0, true, kind);
+    stripSrc = STRIP_SRC_FAV;           // R166：信息条显示在这张收藏列表上
+    stripSrcGroup = -1;
+    netPlayerEnter();
+    return;
+  }
+
+  // 快进快退 popup: a click applies the target and closes it.
+  if(playerSeekUi)
+  {
+    netSeekApply();
+    return;
+  }
+
+  // A short press toggles the 设置 sheet (volume, play order, seek, stop) on
+  // every 网络播放 screen. The physical knob opens it with its 1.2 s
+  // hold instead and reaches this path only through the BLE remote.
+  if(shortPress)
+  {
+    playerMenuUi = !playerMenuUi;
+    playerVolUi = false;
+    playerCfgUi = 0;
+    if(playerMenuUi)
+    {
+      playerMenuIdx = 0;
+      playerMenuTop = 0;
+      playerMenuAt = millis();
+    }
+    return;
+  }
+
+  // A click inside the menu runs the selected action; the volume and the two
+  // timer sub-modes swallow it to return to the row list.
+  if(playerMenuUi)
+  {
+    playerMenuAt = millis();
+    if(playerVolUi)
+    {
+      // The rotation applied the volume live; store it once, now that the knob
+      // edit is finished (a per-detent save rewrote the config file 60 times).
+      netPersistEdit();
+      playerVolUi = false;
+      return;
+    }
+    if(playerCfgUi)
+    {
+      // Leaving a sub-mode stores the value, so it survives a reboot and shows
+      // up on the web page / in the exported config file.
+      netPersistEdit();
+      playerCfgUi = 0;
+      return;
+    }
+    activatePlayerMenu();
+    return;
+  }
+
+  // R191ai: 电视播放窗左侧栏的短按确认。快速点击走这里（0.4–1 s 松开是
+  // clickNetPlayBack 的「返回」，1.2 s 长按才是设置面板）。
+  // 光标默认在音量：短按一次进入编辑态（数字变绿），旋转调数值，再短按退出。
+  // 返回 / 主页是动作项，短按立即执行（R191au：熄屏项已删）。
+  if(playerUi && (playerBackMask & 16) && netTvActive())
+  {
+    if(tvBarEditing)
+    {
+      // 退出编辑态：把刚调的音量/亮度写回配置，掉电不丢；偏只改运行时音频时序。
+      tvBarEditing = false;
+      if(tvBarSel == 1) netRadioSetVolume(netRadioVolume());          // R191ar
+      else if(tvBarSel == 2) netRadioSetBrightness(netBrightness);
+      return;
+    }
+    switch(tvBarSel)   // R191au：0换台 1音量 2亮度 3偏 4返回 5主页（六项，熄屏已删）
+    {
+      case 0:  // 换台：进入编辑态（代号变绿后旋转切频道）
+      case 1:  // 音量：进入编辑态
+      case 2:  // 亮度：进入编辑态
+      case 3:  // 偏：进入编辑态（音频偏移 0.1 秒步进）
+        tvBarEditing = true;
+        break;
+      case 4:  // 返回：停视频、回频道列表
+        clickNetPlayBack();
+        break;
+      case 5:  // 主页：停视频、关所有覆盖层，回网络播放主页
+        netPlayDesktopReset();
+        break;
+    }
+    return;
+  }
+
+  // Now-playing screen: a click pauses / resumes. Only a running stream reacts;
+  // CONNECTING and IDLE (including "连接失败") clicks do nothing on purpose —
+  // retrying here is what used to allocate again and take the firmware down.
+  if(playerUi)
+  {
+    if(netRadioState() == NETRADIO_PLAYING)
+      netRadioTogglePause();
+    return;
+  }
+
+  // 蜻蜓FM: 第一级点下载行重下台表、点分类进台列表；第二级点台播放，
+  // 点正在播的台暂停/继续（直播流本身没有队列）。
+  if(qtfmUi)
+  {
+    if(qtfmLevel == 0)
+    {
+      if(qtfmCursor <= 0)
+      {
+        // 提示条可用宽度只有 176 px（PANE_W-44），长句会被 fitText 截断，
+        // 所以下载提示固定写成精简的「下载中 最长60秒」。
+        qtfmDownloadFromUi("下载中 最长60秒");
+        return;
+      }
+      const int g = qtfmCursor - 1;
+      if(g < 0 || g >= qtfmGroupCount()) return;
+      const int n = qtfmGroupStationCount(g);
+      if(n <= 0)
+      {
+        setDeskHint("这个分组没有电台", 3000);
+        return;
+      }
+      qtfmGroup = g;
+      qtfmLevel = 1;
+      // Point at the station on air when it belongs to this group.
+      int cur = 0;
+      for(int i = 0; i < n; i++)
+      {
+        const int idx = qtfmStationInGroup(g, i);
+        if(idx >= 0 && qtfmOnAir(idx)) { cur = i; break; }
+      }
+      qtfmCursor = cur;
+      return;
+    }
+
+    const int idx = qtfmStationInGroup(qtfmGroup, qtfmCursor);
+    if(idx < 0) return;
+    if(qtfmOnAir(idx))
+    {
+      if(netRadioState() == NETRADIO_PLAYING) netRadioTogglePause();
+      return;              // CONNECTING: let the attempt finish
+    }
+    if(qtfmPlay(idx))
+    {
+      // R166：在这张台表点台起播，顶部信息条就属于这张台表。
+      stripSrc = STRIP_SRC_QT_STATION;
+      stripSrcGroup = qtfmGroup;
+    }
+    else
+      setDeskHint("WiFi 未连上，稍等几秒再试", 5000);
+    return;
+  }
+
+  // 网络收音机: a click opens the highlighted group, then plays / pauses the
+  // selected station.
+  if(stationUi)
+  {
+    if(stationLevel == 0)
+    {
+      const int groups = netRadioGroupCount();
+      if(groups <= 0) return;
+      if(stationGroup < 0) stationGroup = 0;
+      if(stationGroup >= groups) stationGroup = groups - 1;
+      stationLevel = 1;
+      // Point at the station on air when it belongs to this group, otherwise
+      // at the first one; entering the group starts that station right away.
+      const int n = netRadioGroupStationCount(stationGroup);
+      if(n <= 0)
+      {
+        stationCursor = 0;
+        setDeskHint("这个分组没有电台", 3000);
+        return;
+      }
+      const int cur = netRadioCurrent();
+      bool curHere = false;
+      for(int i = 0; i < n; i++)
+        if(netRadioStationInGroup(stationGroup, i) == cur) { curHere = true; break; }
+      stationCursor = curHere ? cur : netRadioStationInGroup(stationGroup, 0);
+      if(stationCursor < 0) stationCursor = 0;
+      // Entering the group starts the highlighted station straight away; the
+      // station already on air is left alone and a paused one resumes.
+      netRadioPlay(stationCursor);
+      // R166：进了这张台表就有台在放，顶部信息条属于这张台表。
+      stripSrc = STRIP_SRC_RADIO_ST;
+      stripSrcGroup = stationGroup;
+      return;
+    }
+    if(stationCursor < 0 || stationCursor >= netRadioCount()) return;
+    const int st = netRadioState();
+    if(netRadioCurrent() == stationCursor)
+    {
+      if(st == NETRADIO_PLAYING) { netRadioTogglePause(); return; }
+      if(st == NETRADIO_CONNECTING) return;   // let the attempt finish
+    }
+    netRadioPlay(stationCursor);
+    // R166：在这张台表点台起播，顶部信息条就属于这张台表。
+    stripSrc = STRIP_SRC_RADIO_ST;
+    stripSrcGroup = stationGroup;
+    return;
+  }
+
+  // R191k: 网络电视两级列表 —— 点分组进频道列表；点频道进入「正在播放」
+  // 窗口放视频（像点音乐播放一样），用 netPlayerEnter 记住从频道列表进来。
+  if(tvUi)
+  {
+    if(tvLevel == 0)
+    {
+      const int groups = netTvGroupCount();
+      if(groups <= 0) return;
+      if(tvGroup < 0) tvGroup = 0;
+      if(tvGroup >= groups) tvGroup = groups - 1;
+      tvLevel = 1;
+      const int n = netTvGroupChannelCount(tvGroup);
+      tvCursor = n > 0 ? netTvChannelInGroup(tvGroup, 0) : -1;
+      if(tvCursor < 0) tvCursor = 0;
+      if(n <= 0) setDeskHint("这个分组没有频道", 3000);
+      return;
+    }
+    const int count = netTvGroupChannelCount(tvGroup);
+    if(count <= 0) return;
+    int pos = 0;
+    for(int i = 0; i < count; i++)
+      if(netTvChannelInGroup(tvGroup, i) == tvCursor) { pos = i; break; }
+    const int idx = netTvChannelInGroup(tvGroup, pos);
+    if(idx < 0) return;
+    // 已在放这一台：短按视为返回（不重复起播）。
+    if(netTvActive() && netTvCurrentChannel() == idx) { clickNetPlayBack(); return; }
+    if(netTvPlayChannel(idx))
+    {
+      closeReadouts();
+      netPlayerEnter();
+    }
+    else
+      setDeskHint("WiFi 未连上，稍等几秒再试", 4000);
+    return;
+  }
+
+  // Subsonic: a click opens the highlighted playlist or plays the highlighted
+  // track. The fetch blocks (like the WebDAV browse), so show a hint first.
+  if(subsonicUi)
+  {
+    if(subsonicLevel == 0)
+    {
+      if(subsonicCursor < 0 || subsonicCursor >= subsonicPlaylistCount()) return;
+      setDeskHint("读取曲目…", 15000);
+      drawScreen();
+      if(subsonicOpenPlaylist(subsonicCursor))
+      {
+        deskHintUntil = 0;            // drop the "读取曲目…" overlay
+        subsonicPlaylist = subsonicCursor;
+        subsonicLevel = 1;
+        subsonicCursor = 0;
+      }
+      else
+        setDeskHint("歌单读取失败：详见运行日志", 6000);
+    }
+    else
+    {
+      if(subsonicCursor < 0 || subsonicCursor >= subsonicTrackCount()) return;
+      if(!subsonicPlayTrack(subsonicCursor))
+        setDeskHint("播放失败：检查服务器或联网状态", 5000);
+      else
+      {
+        // The pick may have been skipped to the next playable track.
+        if(subsonicPlayingTrack() >= 0)
+          subsonicCursor = subsonicPlayingTrack();
+        // Same MP3-player style now-playing screen as Samba / WebDAV; the
+        // music always keeps playing while it is on screen.
+        netPlayerEnter();
+      }
+    }
+    return;
+  }
+
+  // 播客: level 0 opens the highlighted subscription (fetching it when it has
+  // no cache yet), level 1 plays the highlighted episode.
+  if(podcastUi)
+  {
+    if(podLoading) return;               // 订阅还在后台读取，等结果
+    if(podcastLevel == 0)
+    {
+      const int feeds = podcastFeedCount();
+      if(feeds <= 0)
+      {
+        setDeskHint("没有订阅：在网页 /netradio 添加", 5000);
+        return;
+      }
+      if(podcastCursor < 0) podcastCursor = 0;
+      if(podcastCursor >= feeds) podcastCursor = feeds - 1;
+
+      // Episode lists live in RAM only: entering a subscription always
+      // downloads it again. When the same feed is already loaded, a failed
+      // refresh keeps the old list instead of leaving the pane empty.
+      const bool have = podcastSelectFeed(podcastCursor);
+      setDeskHint("读取节目…", 15000);
+      // 512 KB 的订阅同步下载会卡 6 秒（日志实测 5998 ms）：先放后台，
+      // 界面照常响应，读完后由 netPlayPodcastTick() 进节目列表。
+      if(podcastFetchStart())
+      {
+        podLoading = true;
+        podMode = 0;
+        podHadOld = have;
+        return;
+      }
+      drawScreen();
+      const bool fresh = podcastFetch();
+      if(!fresh && !have)
+      {
+        setDeskHint("播客读取失败：检查网络或订阅地址", 6000);
+        return;                 // stay on the group list
+      }
+      podcastOpenLoaded();
+      return;
+    }
+
+    if(podcastCount() <= 0)
+    {
+      setDeskHint("重新读取播客…", 12000);
+      if(podcastFetchStart())
+      {
+        podLoading = true;
+        podMode = 1;
+        podHadOld = false;
+        return;
+      }
+      drawScreen();
+      if(podcastFetch())
+      {
+        deskHintUntil = 0;
+        podcastPage = 0;
+        podcastCursor = 1;
+      }
+      return;
+    }
+
+    const int rows = podcastEpisodeRowCount();
+    if(podcastCursor < 0) podcastCursor = 0;
+    if(podcastCursor >= rows && rows > 0) podcastCursor = rows - 1;
+    int item = -1;
+    const int kind = podcastEpisodeRowKind(podcastCursor, &item);
+    if(kind == 1)
+    {
+      podcastGotoPage(podcastPage - 1);
+      podcastCursor = podcastEpisodeRowCount() - 2;
+      return;
+    }
+    if(kind == 2) { podcastGotoPage(podcastPage + 1); return; }
+
+    const char *u = podcastItemUrl(item);
+    if(u && u[0])
+    {
+      if(!podcastPlayItem(item))
+        setDeskHint("播放请求失败", 4000);
+      else
+      {
+        netPlayerEnter();
+        podcastUi = false;
+      }
+    }
+    return;
+  }
+
+  // 选连接：点一行就把那份配置设为当前并直接连进去。
+  if(ncUiKind >= 0)
+  {
+    const int n = ncCount(ncUiKind);
+    if(n > 0 && ncCursor >= 0 && ncCursor < n)
+    {
+      if(ncApply(ncUiKind, ncCursor))
+      {
+        const int k = ncUiKind;
+        shareConnKind = k;      // 返回时回到这个分组（R155）
+        ncUiKind = -1;
+        netConnOpen(k);
+      }
+      else
+        setDeskHint("连接配置无效：检查网页里这一行", 6000);
+    }
+    return;
+  }
+
+  // Browser overlay: click navigates or plays. The 0.4 s hold-release goes
+  // back (clickNetPlayBack, dispatched from the main loop).
+  if(shareUi)
+  {
+    if(shareLoading)
+    {
+      setDeskHint("正在读取目录…", 1500);
+      return;
+    }
+    int entry = -1;
+    const int kind = shareRowKind(shareCursor, &entry);
+    sysLog("dbg", "列表 行%d 类%d 项%d", shareCursor, kind, entry);
+
+    if(kind == 1)
+    {
+      // "..": parent directory. The listing runs on the worker task, the
+      // screen keeps drawing 「读取中…」 instead of freezing.
+      String p = String(netShareCurPath());
+      int slash = p.lastIndexOf('/');
+      p = (slash <= 0) ? "/" : p.substring(0, slash);
+      if(shareRequestOpen(p))
+      {
+        netShareDbgMark(122);
+        drawScreen();
+        netShareDbgMark(123);
+      }
+      else if(netShareBrowseOpen(p.c_str()))
+        shareGotoPage(0);
+      else
+        setDeskHint("打开上级目录失败");
+      return;
+    }
+
+    // Page rows: 上一页 goes back (landing on that page's last file), 下一页
+    // goes forward (landing on the first one); both wrap at the edges.
+    if(kind == 2)
+    {
+      shareGotoPage(sharePage - 1);
+      shareCursor = shareLastFileRow();
+      return;
+    }
+    if(kind == 3) { shareGotoPage(sharePage + 1); return; }
+
+    const int idx = entry;
+    if(netShareEntryIsDir(idx))
+    {
+      String p = String(netShareCurPath());
+      if(p != "/") p += "/";
+      p += netShareEntryName(idx);
+      if(shareRequestOpen(p))
+      {
+        netShareDbgMark(122);
+        drawScreen();
+        netShareDbgMark(123);
+      }
+      else if(netShareBrowseOpen(p.c_str()))
+        shareGotoPage(0);
+      else
+        setDeskHint("打开目录失败");
+      return;
+    }
+
+    // Clicking the file that is currently playing goes to the now-playing
+    // screen instead of restarting it; a different file starts as usual.
+    const char *fname = netShareEntryName(idx);
+    if(netRadioState() == NETRADIO_PLAYING &&
+       netRadioFileLabel()[0] && strcmp(fname, netRadioFileLabel()) == 0)
+    {
+      netPlayerEnter();
+      shareUi = false;
+      return;
+    }
+
+    // The audio library picks the codec purely by file extension. The
+    // browser already lists only supported files, this is just a safety net
+    // (e.g. extension-less names) with a real message instead of a cryptic
+    // "connect failed".
+    if(!netShareExtSupported(fname))
+    {
+      const char *dot = fname ? strrchr(fname, '.') : nullptr;
+      char hint[96];
+      snprintf(hint, sizeof(hint),
+               "%s 格式不支持（支持mp3/m4a/aac/wav/ogg/opus）",
+               dot ? dot : (fname ? fname : "?"));
+      setDeskHint(hint, 6000);
+      drawScreen();
+      return;
+    }
+
+    const bool req = netSharePlayEntry(idx);
+    sysLog("dbg", "播放请求 %d %s", (int)req, fname);
+    if(!req)
+      setDeskHint("播放请求失败");
+    else
+    {
+      // Switch to the MP3-player style now-playing screen right away.
+      netPlayerEnter();
+      shareUi = false;
+    }
+    return;
+  }
+
+  // 播客 row: first level = the subscriptions (groups), a click opens one.
+  if(netPlayDeskIdx == NETPLAY_PODCAST_ROW)
+  {
+    podcastUi = true;
+    // 同一时间只留一个来源列表:否则返回时会把上一次的网盘浏览翻出来。
+    stationUi = false;
+    shareUi = false;
+    subsonicUi = false;
+    podcastLevel = 0;
+    podcastCursor = (podcastFeedIndex() >= 0) ? podcastFeedIndex() : 0;
+    if(podcastCursor >= podcastFeedCount()) podcastCursor = 0;
+    if(podcastFeedCount() == 0)
+      setDeskHint("没有订阅：在网页 /netradio 添加", 5000);
+    return;
+  }
+
+  // R191k: 网络电视 row —— 和网络收音机一样打开两级列表（分组 -> 频道），
+  // 不再切 CMD_NETTV 独立全屏。点频道才进「正在播放」窗口放视频。
+  if(netPlayDeskIdx == NETPLAY_TV_ROW)
+  {
+    if(netTvGroupCount() <= 0)
+    {
+      setDeskHint("没有电视台：在网页 /nettv 添加", 4000);
+      return;
+    }
+    tvUi = true;
+    podcastUi = false; shareUi = false; subsonicUi = false; stationUi = false;
+    tvLevel = 0;
+    tvGroup = 0;
+    return;
+  }
+
+  // Bottom row: the usage sheet (same one the hold-menu 说明 opens).
+  if(netPlayDeskIdx == NETPLAY_HINT_ROW)
+  {
+    closeReadouts();
+    helpUi = true;
+    return;
+  }
+
+  // 电台搜索 row: 第一次点击把光标送进右侧说明框（不选中任何项），在框里
+  // 转到两个「点击进入搜索」按钮上再点一下才进搜索页；点在说明文字上则退回
+  // 菜单列。
+  if(netPlayDeskIdx == NETPLAY_SEARCH_ROW)
+  {
+    if(!searchHelpFocus)
+    {
+      searchHelpFocus = true;
+      searchHelpSel = -1;
+      netPlayHelpScroll = 0;
+      return;
+    }
+    if(!(searchHelpSel == -1 || searchHelpSel == SEARCH_HELP_COUNT))
+    {
+      searchHelpFocus = false;
+      searchHelpSel = -2;
+      return;
+    }
+
+    if(searchItemCount() == 0)
+    {
+      setDeskHint("没有电台：网页添加或先下载蜻蜓FM");
+      return;
+    }
+    stationUi = false;
+    podcastUi = false;
+    shareUi = false;
+    subsonicUi = false;
+    playerUi = false;
+    searchReset();
+    searchUi = true;
+    // 空查询不出结果：右侧保持空框 + 提示，输入字母后才列表。
+    return;
+  }
+
+  // Desktop rows: 0 网络收音机, 3 Samba, 4 WebDAV, 5 Subsonic.
+  if(netPlayDeskIdx == NETPLAY_RADIO_ROW)
+  {
+    if(netRadioCount() == 0)
+    {
+      setDeskHint("列表为空：在网页 /netradio 添加电台");
+      return;
+    }
+
+    // First level is the group list. Point it at the group of the station that
+    // is on air (if any); nothing starts until a group and a station are
+    // picked, so opening the list never interrupts what is playing.
+    stationUi = true;
+    // 同一时间只留一个来源列表:否则返回时会把上一次的网盘浏览翻出来。
+    podcastUi = false;
+    shareUi = false;
+    subsonicUi = false;
+    stationLevel = 0;
+    stationGroup = netRadioGroupOfStation(netRadioCurrent());
+    if(stationGroup < 0 || stationGroup >= netRadioGroupCount())
+      stationGroup = 0;
+    return;
+  }
+
+  if(netPlayDeskIdx == NETPLAY_QTMFM_ROW)
+  {
+    qtfmUi = true;
+    // 同一时间只留一个来源列表。
+    stationUi = false;
+    podcastUi = false;
+    shareUi = false;
+    subsonicUi = false;
+    qtfmLevel = 0;
+    qtfmCursor = (qtfmGroupCount() > 0) ? 1 : 0;
+    // 第一次进入（还没有台表）自动下载；失败就停在下载行，点它可重试。
+    if(qtfmGroupCount() == 0)
+      qtfmDownloadFromUi("下载中 最长60秒");
+    return;
+  }
+
+  if(netPlayDeskIdx == NETPLAY_RECENT_ROW)
+  {
+    if(recentCount() == 0)
+    {
+      setDeskHint("还没有播放记录");
+      return;
+    }
+    recentUi = true;
+    stationUi = false;
+    podcastUi = false;
+    qtfmUi = false;
+    shareUi = false;
+    subsonicUi = false;
+    playerUi = false;
+    recentCursor = 0;
+    return;
+  }
+
+  if(netPlayDeskIdx == NETPLAY_SMB_ROW || netPlayDeskIdx == NETPLAY_DAV_ROW)
+  {
+    const char *name =
+      (netPlayDeskIdx == NETPLAY_SMB_ROW) ? "Samba" : "WebDAV";
+    int backend =
+      (netPlayDeskIdx == NETPLAY_SMB_ROW) ? NETSHARE_SMB : NETSHARE_DAV;
+
+    // All the network work below runs on this (UI) task, so the screen
+    // would freeze for up to ~10 s with no feedback. Show what is going on
+    // and flush it to the panel before starting the blocking call.
+    if(!WiFi.isConnected())
+    {
+      setDeskHint("WiFi 未连上，稍等几秒再试（进入网络播放会自动连）", 6000);
+      drawScreen();
+      return;
+    }
+    // 点击只进「分组」（连接列表），哪怕只有一条也先进列表；再点一次某一组
+    // 才连进去。R138。
+    const int ncK = (netPlayDeskIdx == NETPLAY_SMB_ROW) ? NC_KIND_SMB : NC_KIND_DAV;
+    if(ncCount(ncK) >= 1)
+    {
+      ncUiKind = ncK;
+      ncCursor = ncActive(ncK);
+      drawScreen();
+      return;
+    }
+
+    bool configured = (netPlayDeskIdx == NETPLAY_SMB_ROW)
+                        ? netShareSmbConfigured() : netShareDavConfigured();
+    if(!configured)
+    {
+      setDeskHint("未配置：先在网页 /netradio 填写服务器并保存", 6000);
+      drawScreen();
+      return;
+    }
+    // 内存太低时不要在这条路径上做网络/解析，直接提示，避免崩溃。
+    if(ESP.getFreeHeap() < 20000)
+    {
+      setDeskHint("内存不足，稍后再试", 6000);
+      drawScreen();
+      return;
+    }
+
+    char wait[48];
+    // 面板标题只有约 204 px：原来"Samba 连接中…（最长约20秒）"要 224 px，
+    // 尾巴会被 fitText 截掉。去掉"连接中"三个字后 176 px，整句完整显示。
+    snprintf(wait, sizeof(wait), "%s…（最长约20秒）", name);
+    setDeskHint(wait, 25000);
+    drawScreen();
+
+    if(netShareBrowseBegin(backend))
+    {
+      shareUi = true;
+      stationUi = false;
+      podcastUi = false;
+      subsonicUi = false;
+      // 根目录现在由后台任务读取，界面先显示“读取中…”。
+      shareLoading = netShareBrowsePending();
+      // 列表已在缓存里(没有后台任务): 连接算完成, 提示立即撤掉.
+      if(!shareLoading) deskHintUntil = 0;
+      shareGotoPage(0);
+      return;
+    }
+    const char *why = netShareLastError();
+    snprintf(wait, sizeof(wait), "%s 连接失败：%s", name,
+             (why && why[0]) ? why : "详见运行日志");
+    setDeskHint(wait, 6000);
+    return;
+  }
+
+  // Subsonic: load the playlist list, then browse it in the right pane.
+  if(netPlayDeskIdx == NETPLAY_SUB_ROW)
+  {
+    // 同 Samba / WebDAV：先点进分组，再点分组才连进去（只有一条也一样）。R138。
+    if(ncCount(NC_KIND_SUB) >= 1)
+    {
+      ncUiKind = NC_KIND_SUB;
+      ncCursor = ncActive(NC_KIND_SUB);
+      drawScreen();
+      return;
+    }
+
+    if(!subsonicConfigured())
+    {
+      setDeskHint("未配置：先在网页 /netradio 填写 Subsonic 服务器", 6000);
+      drawScreen();
+      return;
+    }
+    if(!WiFi.isConnected())
+    {
+      setDeskHint("WiFi 未连上，稍等几秒再试", 6000);
+      drawScreen();
+      return;
+    }
+
+    setDeskHint("Subsonic 读取歌单…", 20000);
+    drawScreen();
+    if(subsonicFetchPlaylists())
+    {
+      deskHintUntil = 0;            // drop the "读取歌单…" overlay
+      subsonicUi = true;
+      stationUi = false;
+      podcastUi = false;
+      shareUi = false;
+      subsonicLevel = 0;
+      subsonicCursor = 0;
+      subsonicPlaylist = -1;
+    }
+    else
+      setDeskHint("Subsonic 连接失败：检查服务器/账号", 8000);
+    return;
+  }
+
+  // 我的收藏：有内容就打开列表，空的时候给一句提示（比开一个空页好懂）。
+  if(netPlayExtraIndex(netPlayDeskIdx) >= 0)
+  {
+    if(favCount() <= 0)
+    {
+      setDeskHint("收藏夹是空的：播放时按住旋钮 1.5 秒，点「收藏当前」");
+      return;
+    }
+    // 和「最近播放」一样，打开列表时把别的东西都收起来。
+    stationUi = false;
+    podcastUi = false;
+    shareUi = false;
+    subsonicLevel = 0;
+    subsonicCursor = 0;
+    subsonicPlaylist = -1;
+    qtfmUi = false;
+    qtfmLevel = 0;
+    searchUi = false;
+    recentUi = false;
+    favUi = true;
+    if(favCursor >= favCount()) favCursor = favCount() - 1;
+    if(favCursor < 0) favCursor = 0;
+  }
+}
+
+// Back gesture (0.4 s hold release) on the 网络播放 desktop or an overlay:
+// one step back.
+// The control menu / now-playing screen each count as one step; inside the
+// station list or the file browser it closes the overlay (playback keeps
+// running); on the desktop it leaves the desktop.
+void clickNetPlayBack()
+{
+  if(helpUi)
+  {
+    helpUi = false;
+    return;
+  }
+
+  // 快进快退 popup: the back gesture cancels it without seeking.
+  if(playerSeekUi)
+  {
+    playerSeekUi = false;
+    seekMoved = false;
+    seekNote[0] = '\0';
+    return;
+  }
+
+  // Read-out overlays are a single step too. A click that lasts a little over
+  // 0.4 s is already the "返回" gesture, so without this the 运行日志 page
+  // looked stuck: neither the click nor the back gesture closed it.
+  if(failInfoUi)
+  {
+    failInfoUi = false;
+    return;
+  }
+  if(playerInfoUi)
+  {
+    playerInfoUi = false;
+    return;
+  }
+  if(playerSysUi)
+  {
+    playerSysUi = false;
+    return;
+  }
+  if(playerLogUi)
+  {
+    playerLogUi = false;
+    return;
+  }
+
+  // 说明框里按「返回」：只把光标退出框、回到菜单列（按钮恢复不选中）。
+  if(searchHelpFocus)
+  {
+    searchHelpFocus = false;
+    searchHelpSel = -2;
+    return;
+  }
+
+  // 电台搜索: 光标在右侧时，「返回」只退一步，回到左侧「选」键上（不是
+  // 关掉整个搜索页）；光标在左侧时，「返回」才是离开搜索页回桌面。
+  if(searchUi)
+  {
+    if(searchRowLevel == 2)
+    {
+      searchRow = SEARCH_KEY_ROWS - 1;
+      searchCol = SEARCH_KEY_COLS - 1;
+      searchRowLevel = 1;
+      return;
+    }
+    // 右滚动区按「返回」也只退一步，回键盘最右一格。
+    if(searchRowLevel == 3)
+    {
+      searchRowLevel = 1;
+      searchCol = SEARCH_KEY_COLS - 1;
+      return;
+    }
+    searchUi = false;
+    // 退出搜索页后「点击进入搜索」按钮恢复不选中。
+    searchHelpFocus = false;
+    searchHelpSel = -2;
+    return;
+  }
+
+  // 选连接：一步退回桌面。
+  if(ncUiKind >= 0)
+  {
+    ncUiKind = -1;
+    return;
+  }
+
+  // 我的收藏: one step back to the desktop.
+  if(favUi)
+  {
+    favUi = false;
+    return;
+  }
+
+  // 最近播放: one step back to the desktop.
+  if(recentUi)
+  {
+    recentUi = false;
+    return;
+  }
+
+  // 蜻蜓FM: one step back, station list -> groups -> desktop.
+  if(qtfmUi)
+  {
+    if(qtfmLevel == 1)
+    {
+      qtfmLevel = 0;
+      qtfmCursor = qtfmGroup + 1;   // 回到刚才那个组
+      if(qtfmCursor <= 0 || qtfmCursor >= qtfmGroupCount() + 1) qtfmCursor = 0;
+    }
+    else
+      qtfmUi = false;
+    return;
+  }
+
+  // 播客: one step back, episode list -> subscriptions -> desktop.
+  if(podcastUi)
+  {
+    if(podcastLevel == 1)
+    {
+      podcastLevel = 0;
+      podcastCursor = (podcastFeedIndex() >= 0) ? podcastFeedIndex() : 0;
+    }
+    else
+      podcastUi = false;
+    return;
+  }
+
+  if(playerMenuUi)
+  {
+    playerMenuUi = false;
+    playerVolUi = false;
+    return;
+  }
+
+  // Now-playing screen: 返回只退一级——回到开始播放时所处的那个列表
+  // （Samba/WebDAV 浏览、网络收音机、播客、Subsonic），播放继续。
+  if(playerUi)
+  {
+    playerUi = false;
+    // R191k: 从电视播放窗返回——停掉视频（音频由 netTvExit 一并停），回到频道列表。
+    if(netTvActive()) netTvExit();
+    if(playerBackMask & 16)
+    {
+      tvUi = true;
+      return;   // 回到频道列表（tvLevel/tvGroup/tvCursor 保持不变）
+    }
+    if((playerBackMask & 8) && !subsonicUi)
+      subsonicUi = true;
+    else if((playerBackMask & 4) && !podcastUi)
+      podcastUi = true;
+    else if((playerBackMask & 2) && !stationUi)
+      stationUi = true;
+    else if((playerBackMask & 1) && !shareUi)
+    {
+      // R185: 从 Samba/WebDAV 文件浏览进播放页的，返回必须回到那个目录。
+      // 原来这里还要求 netShareEntryCount()>0；但播放期间内存紧张时
+      // NetRadio.cpp 会 netShareTrimMemory(false)→entriesFree() 把目录列表
+      // 回收（日志实测「拒绝播放 堆51/17KB 需24」那次就发生了），entryCnt
+      // 变 0，条件不成立 → shareUi 不恢复 → 所有 Ui 都关掉、直接落回网络
+      // 播放桌面（用户说的「返回到主页」）。改成：只要是从文件浏览进来的
+      // 就恢复 shareUi；列表被回收了就用记住的 curPath 重新异步载入。
+      shareUi = true;
+      if(netShareEntryCount() <= 0 && netShareActiveBackend() != 0)
+      {
+        const char *p = netShareCurPath();
+        if(p && p[0])
+        {
+          if(!shareRequestOpen(p))
+            netShareBrowseOpen(p);       // 后台任务起不来就退回同步打开
+          shareGotoPage(0);
+        }
+      }
+    }
+    return;
+  }
+
+  if(subsonicUi)
+  {
+    if(subsonicLevel == 1)
+    {
+      // Back to the playlist list, keeping the playlist highlighted.
+      subsonicLevel = 0;
+      if(subsonicPlaylist >= 0 && subsonicPlaylist < subsonicPlaylistCount())
+        subsonicCursor = subsonicPlaylist;
+    }
+    else
+      subsonicUi = false;
+    return;
+  }
+
+  if(stationUi)
+  {
+    // One step back: station list -> group list -> desktop.
+    if(stationLevel == 1)
+      stationLevel = 0;
+    else
+      stationUi = false;
+    return;
+  }
+
+  if(tvUi)
+  {
+    // One step back: channel list -> group list -> desktop.
+    if(tvLevel == 1)
+      tvLevel = 0;
+    else
+      tvUi = false;
+    return;
+  }
+
+  if(shareUi)
+  {
+    if(shareLoading)
+    {
+      setDeskHint("正在读取目录…", 1500);
+      return;
+    }
+    if(strcmp(netShareCurPath(), "/") != 0)
+    {
+      String p = String(netShareCurPath());
+      int slash = p.lastIndexOf('/');
+      p = (slash <= 0) ? "/" : p.substring(0, slash);
+      if(shareRequestOpen(p))
+      {
+        // 异步读取:完成后由 netShareLoadingTick() 切到第一页
+      }
+      else if(netShareBrowseOpen(p.c_str()))
+        shareGotoPage(0);
+      else
+        setDeskHint("打开上级目录失败");
+    }
+    else
+    {
+      shareUi = false;
+      netShareTrimMemory(false);   // 离开文件浏览：回收列表和空闲任务
+      // R155：从分组点进来的，根目录按「返回」回到该协议的分组列表。
+      if(shareConnKind >= 0)
+      {
+        ncUiKind = shareConnKind;
+        ncCursor = ncActive(shareConnKind);
+        shareConnKind = -1;
+      }
+    }
+    return;
+  }
+
+  // Already on the desktop: the back gesture stops here. Leaving 网络播放 for
+  // the receiver is done from the 设置 sheet's 主菜单 entry.
+  setDeskHint("设置→主菜单 退回收音机", 2000);
+}
+
+//
+// Dedicated 网络播放 desktop: the receiver's sidebar box is kept (same
+// geometry, header "网络播放") with the source rows underneath, and the right
+// pane shows what the highlighted row contains.
+//
+static String fitText(const String &text, int maxW, const lgfx::IFont *font);
+static int drawTextWrapped(const String &text, int x, int y, int maxW,
+                           int lineH, int maxLines, bool center = false);
+static void drawNetFailInfo();
+static void formatTime(char *buf, size_t len, uint32_t sec);
+
+// Right pane of the 网络播放 desktop. The station list, the file browser and
+// the now-playing screen all render inside this box, so clicking a row never
+// leaves the two-column page. The box fills the full screen height: the usage
+// hints that used to sit underneath now live in the hold-menu (使用说明).
+#define PANE_X       96
+#define PANE_Y        2
+#define PANE_W      220
+#define PANE_H      166
+// Text in the right pane is horizontally centred; too-wide lines are
+// ellipsised (paneText) or scrolled (paneMarquee).
+#define PANE_CX     (PANE_X + PANE_W / 2)
+
+// Row baselines for the 7-line lists (browser) and other multi-line panes.
+static const int paneRows[7] = { 44, 61, 78, 95, 112, 129, 146 };
+
+static void paneText(const String &text, int y, uint16_t color)
+{
+  spr.setTextDatum(TC_DATUM);
+  spr.setTextColor(color, TH.menu_bg);
+  spr.drawString(fitText(text, PANE_W - 16, FONT_SMALL).c_str(), PANE_CX,
+                 y, FONT_SMALL);
+}
+
+// 说明页的行：行首画一个 2 px 圆点再写文字，左对齐，这样哪两行是一句
+// 一眼就能对上（换行后也不会串行）。用画点而不是字符，避免中文字库缺字。
+static void paneDotLine(const String &text, int y, uint16_t color)
+{
+  spr.fillCircle(PANE_X + 10, y + 6, 1, color);
+  spr.setTextDatum(TL_DATUM);
+  spr.setTextColor(color, TH.menu_bg);
+  spr.drawString(fitText(text, PANE_W - 34, FONT_SMALL).c_str(),
+                 PANE_X + 16, y, FONT_SMALL);
+}
+
+static void drawNetPane(const char *title)
+{
+  spr.fillRoundRect(PANE_X, PANE_Y, PANE_W, PANE_H, 4, TH.menu_bg);
+  spr.drawRoundRect(PANE_X, PANE_Y, PANE_W, PANE_H, 4, netBorder());
+  spr.setTextDatum(TC_DATUM);
+  spr.setTextColor(TH.menu_hdr, TH.menu_bg);
+  spr.drawString(title, PANE_CX, PANE_Y + 4, FONT_SMALL);
+  spr.drawFastHLine(PANE_X + 4, PANE_Y + 22, PANE_W - 8, netBorder());
+}
+
+// Vertical scroll bar beside a list: gray track plus a yellow thumb, so it is
+// obvious both where you are and whether there is more above / below.
+static void drawNetScrollBar(int x, int y, int h, int first, int visible,
+                             int total)
+{
+  if(total <= visible || h < 12) return;
+  spr.fillRect(x, y, 3, h, netBorderDim());
+
+  int thumbH = h * visible / total;
+  if(thumbH < 10) thumbH = 10;
+
+  const int maxFirst = total - visible;
+  int thumbY = y;
+  if(maxFirst > 0)
+    thumbY += (h - thumbH) * first / maxFirst;
+  spr.fillRect(x, thumbY, 3, thumbH, TH.freq_hl_sel);
+}
+
+// Text too wide for its window: pause at the start, scroll left until the end
+// is readable, pause again, then repeat. Centred in the pane and clipped to
+// it, so it never spills over the border or the highlighted row.
+//
+// Scrolling costs a redraw every 40 ms, so list rows only scroll while they
+// are the selected one (scroll = false simply truncates with an ellipsis).
+// Non-selectable lines (status, hints, now-playing) pass scroll = true.
+static bool paneMarqueeWanted(const String &text, int maxW)
+{
+  return(spr.textWidth(text.c_str(), FONT_SMALL) > maxW);
+}
+
+// 左对齐版（leftX > 0）给 Subsonic 曲目这类长标题用：居中会把左右都裁掉，
+// 左对齐后超长则从右往左滚（R78）。
+static void paneMarquee(const String &text, int y, int maxW, uint16_t fg,
+                        uint16_t bg, bool scroll, int leftX = 0)
+{
+  const int tw = spr.textWidth(text.c_str(), FONT_SMALL);
+  int shift = 0;
+  if(tw > maxW && scroll)
+  {
+    const int dist = tw - maxW + 10;      // a small gap past the last glyph
+    const uint32_t speed = 40;            // ms per pixel
+    const uint32_t pause = 900;
+    const uint32_t cycle = (uint32_t)dist * speed + pause * 2;
+    const uint32_t t = millis() % cycle;
+    if(t >= pause)
+    {
+      shift = (t - pause) / speed;
+      if(shift > dist) shift = dist;
+    }
+  }
+
+  if(tw > maxW && !scroll)
+  {
+    if(leftX > 0)
+    {
+      spr.setTextDatum(TL_DATUM);
+      spr.setTextColor(fg, bg);
+      spr.setClipRect(PANE_X + 3, y - 1, PANE_W - 6, 18);
+      spr.drawString(fitText(text, maxW, FONT_SMALL).c_str(), leftX, y, FONT_SMALL);
+      spr.clearClipRect();
+      return;
+    }
+    paneText(String(fitText(text, maxW, FONT_SMALL)), y, fg);
+    return;
+  }
+
+  const int x = (leftX > 0) ? (leftX - shift) : (PANE_CX - tw / 2 - shift);
+  spr.setTextDatum(TL_DATUM);
+  spr.setTextColor(fg, bg);
+  spr.setClipRect(PANE_X + 3, y - 1, PANE_W - 6, 18);
+  spr.drawString(text.c_str(), x, y, FONT_SMALL);
+  spr.clearClipRect();
+}
+
+// The header strip flips between the stream details (5 s) and the IP (3 s).
+// A redraw is only needed right around those two switches.
+static bool stripPageDue()
+{
+  const uint32_t ph = millis() % 8000;
+  return(ph < 400 || (ph >= 5000 && ph < 5400));
+}
+
+// R188：起播预热期标志。由主循环（ats-mini.ino）在 netRadioState 变化后置位，
+// 预热窗口内为 true。预览层据此跳过频谱柱与滚动标题等纯动画，只画进度条/时间，
+// 把 CPU 让给刚起播的 HE-AAC 解码任务，修起播头 1~2 秒卡顿。
+// 只影响动画绘制，不改交互/播放/解码；窗口结束由主循环清位。
+static bool s_netPlayWarmup = false;
+void netPlayWarmupSet(bool on) { s_netPlayWarmup = on; }
+bool netPlayWarmup() { return(s_netPlayWarmup); }
+
+// True when the current 网络播放 view shows a line that is being scrolled, so
+// the main loop knows it has to refresh the screen.
+bool netPlayNeedsAnimation()
+{
+  // R141：长标题滚动原来每个主循环都请求重画（/log 实测一次 200 ms），
+  // HE-AAC 解码任务被拖慢后声音一顿一顿。动画限到 8 帧/秒：滚动速度是
+  // 40 ms/像素，8 帧/秒时每帧走 1~2 像素，肉眼看不出差别，界面负载却降一半多。
+  static uint32_t lastAnimAt = 0;
+  if((uint32_t)(millis() - lastAnimAt) < 120) return(false);
+  lastAnimAt = millis();
+
+  if(playerMenuUi || helpUi || playerInfoUi || failInfoUi || searchUi)
+    return(false);
+
+  const int rowW = PANE_W - 16;
+
+  // 播客: the header strip (codec / bitrate / play-pause icon) rotates while
+  // something streams, and the selected episode title scrolls.
+  if(podcastUi)
+  {
+    if(podcastLevel == 1)
+    {
+      if(netRadioState() == NETRADIO_CONNECTING) return(true);
+      if(netRadioState() == NETRADIO_PLAYING && stripPageDue()) return(true);
+      int item = -1;
+      if(podcastEpisodeRowKind(podcastCursor, &item) == 0 && item >= 0)
+        return(paneMarqueeWanted(String(podcastTitle(item)), rowW - 14));
+    }
+    return(false);
+  }
+  if(recentUi)
+  {
+    if(netRadioState() == NETRADIO_CONNECTING) return(true);   // retry count
+    if(netRadioState() == NETRADIO_PLAYING && stripPageDue()) return(true);
+    if(recentCount() > 0)
+      return(paneMarqueeWanted(String(recentLabel(recentCursor)), rowW));
+    return(false);
+  }
+  if(favUi)
+  {
+    if(netRadioState() == NETRADIO_CONNECTING) return(true);   // retry count
+    if(netRadioState() == NETRADIO_PLAYING && stripPageDue()) return(true);
+    if(favCount() > 0)
+      return(paneMarqueeWanted(String(favLabel(favCursor)), rowW));
+    return(false);
+  }
+  if(qtfmUi)
+  {
+    if(netRadioState() == NETRADIO_CONNECTING) return(true);   // retry count
+    if(netRadioState() == NETRADIO_PLAYING && stripPageDue()) return(true);
+    // Only the selected row scrolls (the download row never does).
+    if(qtfmLevel == 1)
+    {
+      const int idx = qtfmStationInGroup(qtfmGroup, qtfmCursor);
+      if(idx >= 0 && paneMarqueeWanted(String(qtfmStationName(idx)), rowW))
+        return(true);
+    }
+    else if(qtfmCursor > 0 && qtfmCursor <= qtfmGroupCount())
+    {
+      if(paneMarqueeWanted(String(qtfmGroupName(qtfmCursor - 1)), rowW))
+        return(true);
+    }
+    return(false);
+  }
+  if(stationUi)
+  {
+    if(netRadioState() == NETRADIO_CONNECTING) return(true);  // retry count
+    // The playing header rotates between details and IP even when paused.
+    if(netRadioState() == NETRADIO_PLAYING && stripPageDue()) return(true);
+    if(netRadioState() == NETRADIO_IDLE && netRadioFailed())
+    {
+      String err = String("连接失败：") + netRadioFailedName();
+      if(paneMarqueeWanted(err, rowW)) return(true);
+    }
+    // Only the selected station scrolls.
+    if(stationCursor >= 0 && stationCursor < netRadioCount() &&
+       paneMarqueeWanted(String(netRadioName(stationCursor)), rowW))
+      return(true);
+    return(false);
+  }
+  if(subsonicUi)
+  {
+    // Only the selected row scrolls.
+    const int rows = (subsonicLevel == 0) ? subsonicPlaylistCount()
+                                          : subsonicTrackCount();
+    if(subsonicCursor >= 0 && subsonicCursor < rows)
+    {
+      const char *label = (subsonicLevel == 0)
+                            ? subsonicPlaylistName(subsonicCursor)
+                            : subsonicTrackTitle(subsonicCursor);
+      if(paneMarqueeWanted(String(label), rowW)) return(true);
+    }
+    return(false);
+  }
+  if(shareUi)
+  {
+    if(shareLoading) return(false);
+    // Only the selected row scrolls; the "正在播放" line scrolls as well.
+    int entry = -1;
+    if(shareRowKind(shareCursor, &entry) == 0 && entry >= 0 &&
+       entry < netShareEntryCount() &&
+       paneMarqueeWanted(String(netShareEntryName(entry)), rowW)) return(true);
+    if(netRadioCurrent() < 0 && netRadioFileLabel()[0])
+    {
+      String line = String("正在播放：") + netRadioFileLabel();
+      if(paneMarqueeWanted(line, rowW)) return(true);
+    }
+    return(false);
+  }
+  if(playerUi)
+  {
+    String title = String(netRadioFileLabel());
+    const int dot = title.lastIndexOf('.');
+    if(dot > 0) title = title.substring(0, dot);
+    return(paneMarqueeWanted(title, rowW));
+  }
+  // Desktop: the radio pane shows the station list; only the top status line
+  // needs animation (retry counter / scrolling error).
+  if(netPlayDeskIdx == NETPLAY_RADIO_ROW)
+  {
+    if(netRadioState() == NETRADIO_CONNECTING) return(true);
+    if(netRadioState() == NETRADIO_PLAYING && stripPageDue()) return(true);
+    if(netRadioState() == NETRADIO_IDLE && netRadioFailed())
+      return(paneMarqueeWanted(String("连接失败：") + netRadioFailedName(),
+                               rowW));
+    return(false);
+  }
+  if(netRadioCurrent() < 0 && netRadioFileLabel()[0])
+  {
+    String line = String("正在播放：") + netRadioFileLabel();
+    return(spr.textWidth(line.c_str(), FONT_SMALL) > PANE_W - 16);
+  }
+  return(false);
+}
+
+// The sub-views draw into the same right pane.
+static void drawNetRadioPane();
+static void drawNetStationPane();
+static void drawNetSharePane();
+static void drawNetPlayerPane();
+static void drawPodcastFeedList(bool selectable);
+static void drawNetFileInfo();
+static void drawNetSystemInfo();
+static void drawNetSysLog();
+static void drawPodcastPane();
+static void drawSubsonicPane();
+static void drawSearchPane(bool selectable);
+static void drawQtfmPane();
+static void drawQtfmGroupList(bool selectable);
+static void drawRecentPane(bool selectable);
+static void drawFavPane(bool selectable);
+static void drawConnPane(int kind, bool selectable, int cursor);
+static void drawStreamStrip(int y, int reserve = 0);
+// R191k 网络电视（定义在本文件后部，先声明供 pane 分派/预览调用）
+static void drawTvGroupList(bool selectable);
+static void drawNetTvPane();
+static void drawTvPlayerPane();
+static void drawTvFullscreen();
+
+// Right pane: contents / state of the highlighted row.
+static void drawConnPanePreview(int kind);
+
+static void drawNetPlayPane()
+{
+  // A source that was opened from the left column keeps the page: its list
+  // or player replaces the summary text inside the pane.
+  // 崩溃定位（临时）：每个页面画之前打一个阶段号，panic 后 boot 行能看到。
+  if(playerLogUi) { netShareDbgMark(161); drawNetSysLog(); return; }
+  if(playerSysUi) { netShareDbgMark(162); drawNetSystemInfo(); return; }
+  if(playerInfoUi) { netShareDbgMark(163); drawNetFileInfo(); return; }
+  if(searchUi) { netShareDbgMark(164); drawSearchPane(true); return; }
+  if(podcastUi) { netShareDbgMark(165); drawPodcastPane(); return; }
+  if(recentUi)  { netShareDbgMark(166); drawRecentPane(true); return; }
+  if(ncUiKind >= 0) { netShareDbgMark(173); drawConnPane(ncUiKind, true, ncCursor); return; }
+  if(favUi)     { netShareDbgMark(172); drawFavPane(true); return; }
+  if(qtfmUi)    { netShareDbgMark(167); drawQtfmPane(); return; }
+  // R191k: 电视播放时，「正在播放」窗口换成视频窗（边框由 sprite 画，
+  // 中间视频由 netTvTick 在 pushSprite 之后直刷覆盖）。
+  if(playerUi && netTvActive()) { netShareDbgMark(168); drawTvPlayerPane(); return; }
+  if(playerUi)  { netShareDbgMark(168); drawNetPlayerPane();  return; }
+  if(subsonicUi) { netShareDbgMark(169); drawSubsonicPane(); return; }
+  if(stationUi) { netShareDbgMark(170); drawNetStationPane(); return; }
+  if(tvUi)      { netShareDbgMark(174); drawNetTvPane();       return; }
+  if(shareUi)   { netShareDbgMark(171); drawNetSharePane();   return; }
+
+  if(netPlayDeskIdx == NETPLAY_RADIO_ROW)
+  {
+    drawNetRadioPane();
+    return;
+  }
+
+  // 蜻蜓FM: preview is the group list; the opened page adds the selection.
+  if(netPlayDeskIdx == NETPLAY_QTMFM_ROW)
+  {
+    drawQtfmGroupList(false);
+    return;
+  }
+
+  // 最近播放: preview shows the recent list, like the qtfm group preview.
+  if(netPlayDeskIdx == NETPLAY_RECENT_ROW)
+  {
+    drawRecentPane(false);
+    return;
+  }
+
+  // 我的收藏: same preview idea, no highlight until the row is opened.
+  if(netPlayExtraIndex(netPlayDeskIdx) >= 0)
+  {
+    drawFavPane(false);
+    return;
+  }
+
+  // R134：Samba / WebDAV / Subsonic 三行，光标停上去时右侧先按「账号列表」
+  // 预览（行首「>」为当前账号），和网络收音机的分组列表同一风格；点进去才出现
+  // 光标框，选账号后进入对应的共享 / 服务器。
+  {
+    int ncK = -1;
+    if(netPlayDeskIdx == NETPLAY_SMB_ROW)      ncK = NC_KIND_SMB;
+    else if(netPlayDeskIdx == NETPLAY_DAV_ROW) ncK = NC_KIND_DAV;
+    else if(netPlayDeskIdx == NETPLAY_SUB_ROW) ncK = NC_KIND_SUB;
+    if(ncK >= 0)
+    {
+      drawConnPanePreview(ncK);
+      return;
+    }
+  }
+
+  // Info lines, spread over the taller pane; the call-to-action sits at the
+  // bottom edge.
+  static const int rows[5] = { 44, 68, 92, 116, 148 };
+  char line[160];
+
+  if(netPlayDeskIdx == NETPLAY_HINT_ROW)
+  {
+    drawNetPane("提示");
+    // The whole block sits 10 px lower than the title rule leaves room for;
+    // lift it so the gap above and below the text are the same.
+    const int top = rows[0] - 10;
+    paneText("旋转：选择  点击：进入", top, NET_HINT);
+    paneText("按住0.4秒松开：返回", top + 24, NET_HINT);
+    paneText("按住1.2秒：打开设置", top + 48, NET_HINT);
+    if(WiFi.isConnected())
+      snprintf(line, sizeof(line), "WiFi %d dBm · %s", WiFi.RSSI(),
+               WiFi.localIP().toString().c_str());
+    else
+      strlcpy(line, "WiFi 未连接", sizeof(line));
+    // The RSSI + address line is longer than the pane on most networks: wrap
+    // it over two rows and push the close hint down by however many it used.
+    spr.setTextColor(NET_HINT, TH.menu_bg);
+    const int used = drawTextWrapped(String(line), PANE_X + 8, top + 72,
+                                     PANE_W - 16, 17, 2, true);
+    paneText("点击本行看完整说明", top + 72 + used * 17 + 2, NET_HINT);
+    return;
+  }
+
+  // 播客: the preview shows the subscription (group) list, just like the
+  // opened pane; a click enters a group before the episodes appear.
+  if(netPlayDeskIdx == NETPLAY_PODCAST_ROW)
+  {
+    drawPodcastFeedList(false);
+    return;
+  }
+
+  // 电台搜索: 预览窗格是一页"可滚动"的操作说明。顶部固定一个
+  // 「点击进入搜索」按钮；中间 5 行说明跟着编码器滚动；滚到末尾才在底部
+  // 出现同样的按钮——说明没到底就不显示，等于"到底了"的信号。这样说明
+  // 条目可以随便加，文字永远在框内。
+  if(netPlayDeskIdx == NETPLAY_SEARCH_ROW)
+  {
+    drawNetPane("电台搜索 用法");
+
+    int maxScroll = SEARCH_HELP_COUNT - SEARCH_HELP_ROWS;
+    if(maxScroll < 0) maxScroll = 0;
+
+    // 顶部按钮：光标转进说明框以后才画成选中态（绿边 + 深色底）；停在菜单列
+    // 时不亮，这样一眼能看出点没点进去。
+    const bool topSel = (searchHelpFocus && searchHelpSel == -1);
+    spr.fillRoundRect(PANE_X + 6, 28, PANE_W - 12, 18, 3,
+                      topSel ? TH.menu_hl_bg : TH.menu_bg);
+    spr.drawRoundRect(PANE_X + 6, 28, PANE_W - 12, 18, 3,
+                      topSel ? NET_HINT : netBorderDim());
+    spr.setTextDatum(MC_DATUM);
+    spr.setTextColor(topSel ? TH.text : TH.menu_item,
+                     topSel ? TH.menu_hl_bg : TH.menu_bg);
+    spr.drawString("点击进入搜索", PANE_X + PANE_W / 2, 28 + 9, FONT_SMALL);
+
+    for(int i = 0; i < SEARCH_HELP_ROWS; i++)
+    {
+      const int idx = netPlayHelpScroll + i;
+      if(idx >= SEARCH_HELP_COUNT) break;
+      const int y = 50 + i * 17;
+      if(searchHelpFocus && searchHelpSel == idx)
+        spr.fillRoundRect(PANE_X + 4, y - 1, PANE_W - 8, 13, 2, TH.menu_hl_bg);
+      uint16_t c = TH.text;
+      if(idx == 8) c = NET_HINT;              // 「按住0.4秒松手」那条
+      else if(idx >= 11) c = TH.menu_item;    // 删/数英/退/补充说明
+      paneDotLine(searchHelpLines[idx], y, c);
+    }
+
+    if(netPlayHelpScroll >= maxScroll)
+    {
+      const bool botSel = (searchHelpFocus && searchHelpSel == SEARCH_HELP_COUNT);
+      spr.fillRoundRect(PANE_X + 6, 140, PANE_W - 12, 18, 3,
+                        botSel ? TH.menu_hl_bg : TH.menu_bg);
+      spr.drawRoundRect(PANE_X + 6, 140, PANE_W - 12, 18, 3,
+                        botSel ? NET_HINT : netBorderDim());
+      spr.setTextDatum(MC_DATUM);
+      spr.setTextColor(botSel ? TH.text : TH.menu_item,
+                       botSel ? TH.menu_hl_bg : TH.menu_bg);
+      spr.drawString("点击进入搜索", PANE_X + PANE_W / 2, 140 + 9, FONT_SMALL);
+    }
+    else
+    {
+      spr.setTextDatum(MR_DATUM);
+      spr.setTextColor(TH.menu_item, TH.menu_bg);
+      spr.drawString("转到底看更多", PANE_X + PANE_W - 16, 148, FONT_SMALL);
+    }
+    return;
+  }
+
+  // R191k: 网络电视预览——和网络收音机一样，光标停在这行就预览分组列表。
+  // R191ao: 预览态不可高亮分组行（radio/蜻蜓的同类函数都带 selectable），
+  // 只有点编码器真正进入网络电视（drawNetTvPane）时才画高亮。
+  if(netPlayDeskIdx == NETPLAY_TV_ROW)
+  {
+    drawTvGroupList(false);
+    return;
+  }
+
+  const int extra = netPlayExtraIndex(netPlayDeskIdx);
+  drawNetPane(extra >= 0 ? netPlayExtras[extra] : "网络播放");
+  paneText("该功能暂未实现", rows[0], NET_HINT);
+  paneText("以后版本会加入", rows[1], NET_HINT);
+}
+
+// One cell of the on-screen keyboard (or any small label button).
+// mode: 0 = 普通按键；1 = 光标所在行的其它字母（整行铺底色，不描绿边）；
+//       2 = 光标本身（铺底色 + 绿边），这样一整行都亮，仍看得出哪一格是光标。
+static void drawSearchButton(int x, int y, int w, const char *label, int mode)
+{
+  spr.fillRoundRect(x, y, w, SEARCH_KEY_W, 2, mode ? TH.menu_hl_bg : TH.menu_bg);
+  spr.drawRoundRect(x, y, w, SEARCH_KEY_W, 2,
+                    mode == 2 ? NET_HINT : (mode ? TH.menu_hl_bg : netBorderDim()));
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(mode ? TH.text : TH.menu_item,
+                   mode ? TH.menu_hl_bg : TH.menu_bg);
+  spr.drawString(label, x + w / 2, y + SEARCH_KEY_W / 2, FONT_SMALL);
+}
+
+static void searchKeyLabel(int pos, char *buf, size_t len)
+{
+  if(pos < SEARCH_KEY_LETTERS)
+  {
+    if(searchDigitMode)
+    {
+      // 数字键盘：前两行放 0-9，其余格留空。
+      if(pos < 10)
+      {
+        buf[0] = (char)('0' + pos);
+        buf[1] = '\0';
+      }
+      else
+        buf[0] = '\0';
+    }
+    else
+    {
+      buf[0] = searchKeys[pos];
+      buf[1] = '\0';
+    }
+  }
+  else if(pos == SEARCH_KEY_LETTERS)
+    strlcpy(buf, "删", len);          // 删除最后一个字母
+  else if(pos == SEARCH_KEY_LETTERS + 1)
+    strlcpy(buf, searchDigitMode ? "英" : "数", len);   // 字母 / 数字切换
+  else if(pos == SEARCH_KEY_LETTERS + 2)
+    strlcpy(buf, "退", len);          // 退出搜索，回到网络播放桌面
+  else if(pos == SEARCH_KEY_LETTERS + 3)
+    strlcpy(buf, "选", len);          // 进入右侧结果区
+  else
+    buf[0] = '\0';                    // unused cells of the last row
+}
+
+// 电台搜索 page. selectable = false draws the same page inside the right
+// pane as a preview while the desktop row is highlighted.
+//
+// Layout (320 px wide):
+//   2..32   "说明"                34..174  query box
+//   4..9    left bar, 5 px        15..135  keyboard, 5 x 6 cells of 20 px
+//   141..146 right bar, 5 px      152..316 result list, 6 rows
+static void drawSearchPane(bool selectable)
+{
+  if(!selectable)
+  {
+    drawNetPane("电台搜索");
+    drawSearchButton(PANE_X + 4, 28, 40, "本地", 0);
+
+    const int bx = PANE_X + 48;
+    const int bw = PANE_W - 52;
+    spr.fillRoundRect(bx, 28, bw, 20, 2, TH.menu_bg);
+    spr.drawRoundRect(bx, 28, bw, 20, 2, netBorderDim());
+    spr.setTextDatum(ML_DATUM);
+    spr.setTextColor(TH.menu_item, TH.menu_bg);
+    spr.drawString(fitText("本地:", bw - 6, FONT_SMALL).c_str(), bx + 3, 38,
+                   FONT_SMALL);
+
+    // Compact 5 x 6 keyboard, centred in the pane.
+    const int kw = 16;
+    const int ks = 18;
+    const int totalW = SEARCH_KEY_COLS * ks - (ks - kw);
+    const int kx = PANE_X + (PANE_W - totalW) / 2;
+    const int ky = 50;
+    for(int r = 0; r < SEARCH_KEY_ROWS; r++)
+      for(int c = 0; c < SEARCH_KEY_COLS; c++)
+      {
+        char lbl[4];
+        searchKeyLabel(r * SEARCH_KEY_COLS + c, lbl, sizeof(lbl));
+        const int x = kx + c * ks;
+        const int y = ky + r * ks;
+        spr.fillRoundRect(x, y, kw, kw, 2, TH.menu_bg);
+        spr.drawRoundRect(x, y, kw, kw, 2, netBorderDim());
+        spr.setTextDatum(MC_DATUM);
+        spr.setTextColor(TH.menu_item, TH.menu_bg);
+        spr.drawString(lbl, x + kw / 2, y + kw / 2, FONT_SMALL);
+      }
+
+    return;
+  }
+
+  // Full-screen state: paint over the whole desktop, including the left
+  // column and the battery box. The Wi-Fi icon is not drawn here: the frame's
+  // final overlay pass paints it once for every page.
+  spr.fillRect(0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, TH.bg);
+
+  const int qlen = (int)strlen(searchQuery);
+
+  // 顶栏只留查询框：去掉「说明」标签和「本地：」前缀，框与下面的键盘
+  // 同左边界、同宽度，形成上下对齐。
+  const int bx = 15;
+  const int by = 2;
+  const int bw = SEARCH_AREA_W;
+  const int bh = 16;
+  spr.fillRoundRect(bx, by, bw, bh, 3, TH.menu_bg);
+  spr.drawRoundRect(bx, by, bw, bh, 3,
+                    searchRowLevel == 1 ? NET_HINT : netBorder());
+
+  char q[40];
+  snprintf(q, sizeof(q), "%s%s", searchQuery, qlen < 15 ? "_" : "");
+  // 输入内容在搜索框里居中；太长时 fitText 仍会截断，不会压到框外。
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(TH.text, TH.menu_bg);
+  spr.drawString(fitText(String(q), bw - 6, FONT_SMALL).c_str(),
+                 bx + bw / 2, by + bh / 2, FONT_SMALL);
+
+  // Left bar: five rows of the keyboard. Green only while level 0 is active.
+  // 每格与键盘行同高（20px），上下边对齐。
+  for(int r = 0; r < SEARCH_KEY_ROWS; r++)
+  {
+    const int y = 28 + r * SEARCH_KEY_STEP;
+    if(searchRowLevel == 0 && searchRow == r)
+      spr.fillRect(4, y, 5, SEARCH_KEY_W, NET_ROW_GREEN);
+    else
+      spr.drawRoundRect(4, y, 5, SEARCH_KEY_W, 1, netBorderDim());
+  }
+
+  const int keyX = 15;
+  const int keyY = 28;
+  // 左半屏三列各自独立：左滚动条、键盘、右滚动条。光标在哪一列，就只有
+  // 那一列亮，右侧只显示台名，任何时刻都不去点亮左侧键盘。
+  for(int r = 0; r < SEARCH_KEY_ROWS; r++)
+  {
+    const int y = keyY + r * SEARCH_KEY_STEP;
+
+    for(int c = 0; c < SEARCH_KEY_COLS; c++)
+    {
+      char lbl[4];
+      searchKeyLabel(r * SEARCH_KEY_COLS + c, lbl, sizeof(lbl));
+      const int x = keyX + c * SEARCH_KEY_STEP;
+
+      // 整行高亮只在左半屏内部：光标停在左侧滚动区或右滚动区时整行亮，
+      // 看出指的是哪一行。光标进右边电台框（level 2）以后左半屏全暗。
+      const bool rowOn =
+          ((searchRowLevel == 0 || searchRowLevel == 3) && searchRow == r);
+
+      if(searchRowLevel == 1 && searchRow == r && searchCol == c)
+        drawSearchButton(x, y, SEARCH_KEY_W, lbl, 2);
+      else if(rowOn)
+        drawSearchButton(x, y, SEARCH_KEY_W, lbl, 1);
+      else
+        drawSearchButton(x, y, SEARCH_KEY_W, lbl, 0);
+    }
+  }
+
+  // Right bar: the cursor of the left half's third column. 光标在右滚动区
+  // 时只有这里亮一格（对应键盘那一行也整行亮）；进右半屏列表以后全暗。
+  const int rightX = keyX + SEARCH_AREA_W + 6;
+  for(int r = 0; r < SEARCH_KEY_ROWS; r++)
+  {
+    const int y = 28 + r * SEARCH_KEY_STEP;
+    if(searchRowLevel == 3 && searchRow == r)
+      spr.fillRect(rightX, y, 5, SEARCH_KEY_W, NET_ROW_GREEN);
+    else
+      spr.drawRoundRect(rightX, y, 5, SEARCH_KEY_W, 1, netBorderDim());
+  }
+
+  // Result list.
+  const int listX = rightX + 5 + 6;
+  const int listW = DISPLAY_WIDTH - listX - 4;
+  const int listY = 28;
+  // 结果框一直画到屏幕最下面，并与键盘最后一行的底边对齐。
+  const int listH = SEARCH_KEY_ROWS * SEARCH_KEY_STEP - (SEARCH_KEY_STEP - SEARCH_KEY_W);
+
+  if(searchMatchCount > 0)
+  {
+    // 光标进右侧时框边变绿，选中台就画在框里面这一行上。
+    spr.drawRoundRect(listX, listY, listW, listH, 3,
+                     searchRowLevel == 2 ? NET_HINT : netBorderDim());
+    drawNetScrollBar(listX + listW - 4, listY, listH,
+                     searchListScroll, SEARCH_KEY_ROWS, searchMatchCount);
+
+    const int rowH = SEARCH_KEY_STEP;   // 与键盘行同距，逐行上下对齐
+    const int contentW = listW - 3 - 6;
+    // 顺序就是 searchRescan 排好的拼音序。多画一行用来判断底部是否还有
+    // 内容，和电台列表同一个套路。
+    for(int matchIdx = searchListScroll;
+        matchIdx < searchMatchCount &&
+        matchIdx < searchListScroll + SEARCH_KEY_ROWS + 1; matchIdx++)
+    {
+      const int flat = searchHits ? searchHits[matchIdx].flat : -1;
+      const char *name = searchItemName(flat);
+      if(!name || !name[0]) continue;
+
+      const int y = listY + (matchIdx - searchListScroll) * rowH;
+      if(y + SEARCH_KEY_W > listY + listH) break;
+      // 光标在右侧时，选中的那一台在框里画绿框 + 深色底，这是全屏唯一的高亮。
+      const int hlX = rightX + 5 + 1;
+      const bool picked =
+          (searchRowLevel == 2 && matchIdx == searchListCursor);
+      if(picked)
+      {
+        spr.fillRoundRect(listX + 2, y - 1, listW - 8, SEARCH_KEY_W + 2, 2,
+                          TH.menu_hl_bg);
+        spr.drawRoundRect(listX + 2, y - 1, listW - 8, SEARCH_KEY_W + 2, 2,
+                          NET_HINT);
+      }
+      // 正在播的台：台名前画一个绿色三角，文字往右让出图标的位置。
+      const bool onAir = searchItemOnAir(flat);
+      const String label =
+          fitText(String(name), contentW - 4 - (onAir ? 8 : 0), FONT_SMALL);
+      spr.setTextDatum(ML_DATUM);
+      spr.setTextColor(TH.text, picked ? TH.menu_hl_bg : TH.menu_bg);
+      if(onAir)
+        spr.fillTriangle(hlX + 5, y + 6, hlX + 5, y + SEARCH_KEY_W - 6,
+                         hlX + 11, y + SEARCH_KEY_W / 2,
+                         picked ? TH.text : NET_HINT);
+      spr.drawString(label.c_str(), hlX + (onAir ? 14 : 6),
+                     y + SEARCH_KEY_W / 2, FONT_SMALL);
+    }
+
+    char cnt[24];
+    // 顶部四组：搜索框 | 播放图标 | 信息条 | 台数 | WiFi，组与组之间都留间隔。
+    // 信息条和播放页同一个格式，放不下时从右往左丢字段，绝不挤压台数。
+    snprintf(cnt, sizeof(cnt), "%d", searchMatchCount);
+    spr.setTextDatum(MR_DATUM);
+    spr.setTextColor(NET_HINT, TH.bg);
+    // WiFi 图标是以 (PANE_X+PANE_W-9) 为圆心、半径 14 的扇形，可见左沿在圆心
+    // 左边 7px。台数要跟"可见左沿"留 6px，而不是按图标宽 9px 算。
+    const int numRight = PANE_X + PANE_W - 9 - 7 - 6;   // 台数右端，和 WiFi 左沿留 6px
+    spr.drawString(cnt, numRight, 10, FONT_SMALL);
+
+    const int stripX = bx + bw + 6;            // 搜索框后留 6px
+    const int textX = stripX + 7 + 4;          // 图标 7px + 4px 间隔
+    char strip[64];
+    buildStreamText(strip, sizeof(strip),
+                    numRight - spr.textWidth(cnt, FONT_SMALL) - 6 - textX);
+    if(strip[0])
+    {
+      // 播放/暂停图标，和播放页左上角同一个画法。
+      const bool playing = (netRadioState() == NETRADIO_PLAYING) &&
+                           !netRadioPaused();
+      const uint16_t iconColor = playing ? NET_ROW_GREEN : TH.text;
+      if(playing)
+        spr.fillTriangle(stripX, 5, stripX, 15, stripX + 7, 10, iconColor);
+      else
+      {
+        spr.fillRect(stripX + 1, 5, 2, 10, iconColor);
+        spr.fillRect(stripX + 4, 5, 2, 10, iconColor);
+      }
+      spr.setTextDatum(ML_DATUM);
+      spr.setTextColor(TH.text, TH.bg);
+      spr.drawString(strip, textX, 10, FONT_SMALL);
+    }
+  }
+  else
+  {
+    // 光标在右侧时把框边画成绿色，明确告诉用户"焦点已经交给右边了"。
+    spr.drawRoundRect(listX, listY, listW, listH, 3,
+                     searchRowLevel == 2 ? NET_HINT : netBorderDim());
+    // 提示放到结果框上方，与顶部拼音显示框同一水平线（尽可能往上），
+    // 框里只留给电台名称。
+    spr.setTextDatum(ML_DATUM);
+    spr.setTextColor(NET_HINT, TH.bg);
+    spr.drawString(qlen ? "没有匹配的电台" : "输入首字拼音匹配",
+                   listX, by + bh / 2, FONT_SMALL);
+    // Empty scroll-bar track, so the pane does not look broken.
+    spr.fillRect(listX + listW - 4, listY, 3, listH, netBorderDim());
+  }
+}
+
+// One-line live status used by the 使用说明 sheet: playback state, volume,
+// Wi-Fi and the I2S wiring (this used to be the bottom status bar).
+static void netPlayStatusLine(char *buf, size_t len)
+{
+  if(netRadioLastError() != 0)
+  {
+    snprintf(buf, len, "%s：%s",
+             netRadioLastError() == 2 ? "音频初始化失败" : "连接失败",
+             netRadioLastFailName());
+    return;
+  }
+
+  char state[80];
+  switch(netRadioState())
+  {
+    case NETRADIO_PLAYING:
+      strlcpy(state, netRadioPaused() ? "已暂停" : "播放中", sizeof(state));
+      break;
+    case NETRADIO_CONNECTING:
+      strlcpy(state, "连接中...", sizeof(state));
+      break;
+    default:
+    {
+      int bclk, lrc, dout;
+      netRadioPins(bclk, lrc, dout);
+      snprintf(state, sizeof(state), "%s 音量=%d BCLK=%d LRC=%d DIN=%d",
+               WiFi.status() == WL_CONNECTED ? "WiFi已连" : "未连WiFi",
+               netRadioVolume(), bclk, lrc, dout);
+      break;
+    }
+  }
+
+  if(netRadioCurrent() >= 0 &&
+     (netRadioState() == NETRADIO_PLAYING ||
+      netRadioState() == NETRADIO_CONNECTING))
+    snprintf(buf, len, "%s：%s", state, netRadioName(netRadioCurrent()));
+  else if(netRadioState() != NETRADIO_IDLE && netRadioFileLabel()[0])
+    snprintf(buf, len, "%s：%s", state, netRadioFileLabel());
+  else
+    strlcpy(buf, state, len);
+}
+
+// 换行禁断：断点后的首字符若是量词/标点，就不能在这里断（R80：系统信息页
+// 曾出现「错误日志：24」+「条（运行日志）」，90 秒 / 5 分 / 30% 同理）。
+static bool wrapNoBreakAt(const String &t, unsigned int at)
+{
+  static const char *const no[] = {
+    "条", "分", "秒", "个", "%", "，", "。", "、", "）", ")", "：", "；", "！", "？"
+  };
+  if(at >= t.length()) return(false);
+  const char *s = t.c_str() + at;
+  for(unsigned int k = 0; k < sizeof(no) / sizeof(no[0]); k++)
+  {
+    const size_t l = strlen(no[k]);
+    if(at + l <= t.length() && !strncmp(s, no[k], l)) return(true);
+  }
+  return(false);
+}
+
+// Draw a UTF-8 string wrapped to maxW over at most maxLines lines. CJK text
+// breaks anywhere, Latin text prefers the last space; a remainder that still
+// does not fit on the last line is ellipsised instead of running off the sheet.
+static int drawTextWrapped(const String &text, int x, int y, int maxW,
+                           int lineH, int maxLines, bool center)
+{
+  int line = 0;
+  unsigned int i = 0;
+
+  spr.setTextDatum(center ? TC_DATUM : TL_DATUM);
+  const int tx = center ? x + maxW / 2 : x;
+
+  while(i < text.length() && line < maxLines)
+  {
+    if(line == maxLines - 1)
+    {
+      String rest = text.substring(i);
+      rest.trim();
+      spr.drawString(fitText(rest, maxW, FONT_SMALL).c_str(), tx, y + line * lineH,
+                     FONT_SMALL);
+      line++;
+      break;
+    }
+
+    unsigned int fit = i;
+    unsigned int brk = 0;
+    unsigned int end = i;
+    bool overflow = false;
+    while(end < text.length())
+    {
+      unsigned int next = end;
+      do { next++; } while(next < text.length() && ((uint8_t)text[next] & 0xC0) == 0x80);
+      if(spr.textWidth(text.substring(i, next).c_str(), FONT_SMALL) > maxW)
+      {
+        overflow = true;
+        break;
+      }
+      fit = next;
+      // 只在第 4 个字符之后的空格处断行：说明/属性/日志统一用 "- " 前缀，
+      // 它后面那个空格（next==2）绝不能当断点，否则整行只剩一个 "-"，
+      // 内容被挤到下一行去（R47）。
+      if(text[next - 1] == ' ' && next >= 4) brk = next;
+      end = next;
+    }
+    if(fit == i)
+    {
+      do { fit++; } while(fit < text.length() && ((uint8_t)text[fit] & 0xC0) == 0x80);
+    }
+    else if(overflow && brk > i)
+      fit = brk;
+
+    // 断点后是量词/标点时往前退：先退过空白，再把前面的 ASCII 数字整体
+    // 一起退，保证 "24 条" / "90 秒" / "30%" 不被拆到两行（R80）。
+    while(fit > i && wrapNoBreakAt(text, fit))
+    {
+      unsigned int p = fit;
+      do
+      {
+        p--;
+        while(p > i && ((uint8_t)text[p] & 0xC0) == 0x80) p--;
+      } while(p > i && text[p] == ' ');
+      if(p <= i) break;
+      unsigned int q = p;
+      while(q > i && ((text[q] >= '0' && text[q] <= '9') || text[q] == '.'))
+      {
+        q--;
+        while(q > i && ((uint8_t)text[q] & 0xC0) == 0x80) q--;
+      }
+      fit = (q < p) ? (q + 1) : p;
+    }
+
+    String part = text.substring(i, fit);
+    part.trim();
+    spr.drawString(part.c_str(), tx, y + line * lineH, FONT_SMALL);
+    i = fit;
+    while(i < text.length() && text[i] == ' ') i++;
+    line++;
+  }
+  return(line);
+}
+
+// 使用说明 sheet, opened from the hold-menu. It carries the usage hints and
+// the live status that used to run along the bottom of the desktop.
+static void drawNetHelp()
+{
+  const int x = 8, y = 2, w = 304, h = 166;
+
+  spr.fillRoundRect(x, y, w, h, 4, TH.menu_bg);
+  spr.drawRoundRect(x, y, w, h, 4, netBorder());
+  spr.setTextDatum(TC_DATUM);
+  spr.setTextColor(TH.menu_hdr, TH.menu_bg);
+  spr.drawString("使用说明", x + w / 2, y + 4, FONT_SMALL);
+  spr.drawFastHLine(x + 4, y + 22, w - 8, netBorder());
+
+  static const char *const pageOps[] =
+  {
+    "旋转：选择项目",
+    "播放页旋转：上一曲/下一曲",
+    "点击：进入、播放、暂停",
+    "按住0.4秒松开：返回上一步",
+    "按住1.2秒：打开设置",
+  };
+  static const char *const pagePlay[] =
+  {
+    "支持格式：mp3 wav ogg opus m4a aac",
+    "wma ape flac 等不支持，不显示",
+    "设置：音量 亮度 熄屏 休眠 循环 主题 收藏",
+    "设置→文件属性：看当前文件详情",
+    "设置→收藏当前：不播放也能收藏",
+    "手动选的播放失败会弹详情页",
+  };
+
+  // Two pages: rotation flips, a click closes (see doNetPlay/clickNetPlay).
+  const char *const *lines = helpPage ? pagePlay : pageOps;
+  const int count = helpPage ? (int)ITEM_COUNT(pagePlay)
+                             : (int)ITEM_COUNT(pageOps);
+
+  // The CN font has yAdvance 16: 17 px leaves a one-pixel gap between rows.
+  spr.setTextDatum(TL_DATUM);
+  spr.setTextColor(NET_HINT, TH.menu_bg);
+  for(int i = 0; i < count; i++)
+  {
+    spr.fillCircle(x + 8, y + 26 + i * 17 + 6, 1, NET_HINT);
+    spr.drawString(lines[i], x + 13, y + 26 + i * 17, FONT_SMALL);
+  }
+
+  // Live status: player state, volume, Wi-Fi and the I2S pins. One row here
+  // (the six help rows above need the space); 系统信息 shows the rest.
+  char status[96];
+  netPlayStatusLine(status, sizeof(status));
+  spr.setTextColor(NET_HINT, TH.menu_bg);
+  drawTextWrapped(String(status), x + 12, y + 130, w - 24, 16, 1);
+
+  char foot[48];
+  snprintf(foot, sizeof(foot), "%u/2  旋转翻页  点击关闭",
+           (unsigned)(helpPage + 1));
+  spr.setTextDatum(TL_DATUM);
+  spr.setTextColor(NET_HINT, TH.menu_bg);
+  spr.drawString(foot, x + 12, y + 148, FONT_SMALL);
+}
+
+// Centred hold prompt: "←返回" from 0.4 s into a hold (releasing now goes one
+// step back), turned into "设置" at 1 s while the sheet is about to open. The
+// CN font only carries →, so the ← is drawn like the one in the 设置 sheet.
+static void drawNetHoldHint(uint8_t mode)
+{
+  static const char *const backText = "返回";
+  static const char *const setText = "设置";
+  static const char *const pickText = "选择电台";
+  static const char *const typeText = "输入搜台";
+
+  const bool back = (mode == 1);
+  const bool pick = (mode == 3);   // 搜索页左侧：选择电台 →
+  const bool type = (mode == 4);   // 搜索页右侧：← 输入搜台
+  const char *text = back ? backText
+                     : pick ? pickText
+                     : type ? typeText
+                     : setText;
+  const bool arrowLeft = back || type;
+  const bool arrowRight = pick;
+  const bool hasArrow = arrowLeft || arrowRight;
+
+  const int cx = DISPLAY_WIDTH / 2;
+  const int cy = DISPLAY_HEIGHT / 2;
+  const int tw = spr.textWidth(text, FONT_LARGE);
+  const int aw = hasArrow ? 18 : 0;   // arrow shaft
+  const int gap = hasArrow ? 8 : 0;
+  const int total = aw + gap + tw;
+  const int left = cx - total / 2;
+
+  spr.fillRoundRect(left - 10, cy - 19, total + 20, 38, 4, TH.menu_bg);
+  spr.drawRoundRect(left - 10, cy - 19, total + 20, 38, 4, netBorder());
+
+  // 箭头在左时文字右移，箭头在右时文字贴着左端。
+  const int textOff = arrowLeft ? (aw + gap) : 0;
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(NET_HINT, TH.menu_bg);
+  spr.drawString(text, left + textOff + tw / 2, cy, FONT_LARGE);
+
+  if(arrowLeft)
+  {
+    spr.drawFastHLine(left, cy, aw, NET_HINT);
+    spr.drawLine(left, cy, left + 6, cy - 6, NET_HINT);
+    spr.drawLine(left, cy, left + 6, cy + 6, NET_HINT);
+  }
+  else if(arrowRight)
+  {
+    const int x0 = left + tw + gap;
+    spr.drawFastHLine(x0, cy, aw, NET_HINT);
+    spr.drawLine(x0 + aw, cy, x0 + aw - 6, cy - 6, NET_HINT);
+    spr.drawLine(x0 + aw, cy, x0 + aw - 6, cy + 6, NET_HINT);
+  }
+}
+
+// 快进快退 popup: elapsed / remaining of the snapshot, one line for the
+// "到最后了" note, or the reason a source cannot seek (stations are live).
+static void drawNetSeek()
+{
+  const int w = 172, h = 80;
+  const int x = (DISPLAY_WIDTH - w) / 2;
+  const int y = (DISPLAY_HEIGHT - h) / 2;
+
+  spr.fillRoundRect(x, y, w, h, 4, TH.menu_bg);
+  spr.drawRoundRect(x, y, w, h, 4, netBorder());
+  spr.setTextDatum(TC_DATUM);
+  spr.setTextColor(TH.menu_hdr, TH.menu_bg);
+  spr.drawString("快进快退", x + w / 2, y + 4, FONT_SMALL);
+  spr.drawFastHLine(x + 4, y + 22, w - 8, netBorder());
+
+  if(seekUnsupported)
+  {
+    spr.setTextColor(NET_HINT, TH.menu_bg);
+    spr.drawString(fitText(String(seekNote), w - 12, FONT_SMALL).c_str(),
+                   x + w / 2, y + 32, FONT_SMALL);
+    spr.drawString("点击关闭", x + w / 2, y + 54, FONT_SMALL);
+    return;
+  }
+
+  char tbuf[16], cbuf[40];
+  formatTime(tbuf, sizeof(tbuf), seekTarget);
+  snprintf(cbuf, sizeof(cbuf), "已播放 %s", tbuf);
+  spr.setTextColor(TH.text, TH.menu_bg);
+  spr.drawString(cbuf, x + w / 2, y + 28, FONT_SMALL);
+  formatTime(tbuf, sizeof(tbuf),
+             seekDuration > seekTarget ? seekDuration - seekTarget : 0);
+  snprintf(cbuf, sizeof(cbuf), "剩余 %s", tbuf);
+  spr.drawString(cbuf, x + w / 2, y + 44, FONT_SMALL);
+  if(seekNote[0])
+  {
+    spr.setTextColor(TH.text_warn, TH.menu_bg);
+    spr.drawString(seekNote, x + w / 2, y + 60, FONT_SMALL);
+  }
+}
+
+// Centred prompt while entering 网络播放 with the Wi-Fi link still down. The
+// desktop opens as soon as the link is up, or after five seconds either way.
+static void drawNetEnterPrompt()
+{
+  static const char *const text = "正在打开WiFi连接……";
+  const int cx = DISPLAY_WIDTH / 2;
+  const int cy = DISPLAY_HEIGHT / 2;
+  const int w = spr.textWidth(text, FONT_SMALL) + 24;
+
+  spr.fillRoundRect(cx - w / 2, cy - 15, w, 30, 4, TH.menu_bg);
+  spr.drawRoundRect(cx - w / 2, cy - 15, w, 30, 4, netBorder());
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(NET_HINT, TH.menu_bg);
+  spr.drawString(text, cx, cy, FONT_SMALL);
+}
+
+// Value box of the 设置 sub-modes (音量 / 熄屏 / 休眠): while the knob adjusts
+// one of them, a small rounded box in the middle shows the value, the same way
+// the receiver's menu shows its zoomed item. Drawn after the sheet (Draw.cpp)
+// so it is never covered by it.
+void drawNetValueBox()
+{
+  // Only while the 设置 sheet is open on one of its knob-edited rows.
+  if(!playerMenuUi) return;
+
+  char text[24];
+  if(playerVolUi)
+    snprintf(text, sizeof(text), "音量 %d", netRadioVolume());
+  else if(playerCfgUi == 1)
+  {
+    if(netBlankSec) snprintf(text, sizeof(text), "熄屏 %u秒", (unsigned)netBlankSec);
+    else strlcpy(text, "熄屏 关", sizeof(text));
+  }
+  else if(playerCfgUi == 2)
+  {
+    if(netSleepMin) snprintf(text, sizeof(text), "休眠 %u分", (unsigned)netSleepMin);
+    else strlcpy(text, "休眠 关", sizeof(text));
+  }
+  else if(playerCfgUi == 3)
+    snprintf(text, sizeof(text), "亮度 %u",
+             (unsigned)(netBrightness ? netBrightness : currentBrt));
+  else if(playerCfgUi == 4)
+    strlcpy(text, netShareLoopName(), sizeof(text));
+  else if(playerCfgUi == 5)
+    snprintf(text, sizeof(text), "边框 %s", netThemeLabel());
+  else if(playerCfgUi == 6)
+    snprintf(text, sizeof(text), "音频 %s",
+             netRadioBoard() == 0 ? "MAX98357" : "PCM5102");
+  else return;
+
+  const int cx = DISPLAY_WIDTH / 2;
+  const int cy = DISPLAY_HEIGHT / 2;
+  const int w = spr.textWidth(text, FONT_LARGE) + 24;
+  const int h = 36;
+
+  spr.fillRoundRect(cx - w / 2, cy - h / 2, w, h, 4, TH.menu_bg);
+  spr.drawRoundRect(cx - w / 2, cy - h / 2, w, h, 4, netBorder());
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(NET_HINT, TH.menu_bg);
+  spr.drawString(text, cx, cy, FONT_LARGE);
+}
+
+// Colour of one source row in the left column, the same rule for every row:
+// the row whose source is streaming is green, a failed radio station turns its
+// row red, everything else (and the selected row) keeps the normal colours.
+static uint16_t netPlayRowColor(int row, bool selected)
+{
+  if(selected) return(TH.text);
+
+  const bool playing = (netRadioState() == NETRADIO_PLAYING);
+  const int owner = netRadioFileOwner();
+  switch(row)
+  {
+    case NETPLAY_RADIO_ROW:
+      if(playing && netRadioCurrent() >= 0) return(NET_ROW_GREEN);
+      if(netRadioFailed()) return(NET_ROW_RED);
+      break;
+    case NETPLAY_QTMFM_ROW:
+      if(playing && owner == NETRADIO_OWNER_QTMFM) return(NET_ROW_GREEN);
+      break;
+    case NETPLAY_PODCAST_ROW:
+      if(playing && owner == NETRADIO_OWNER_PODCAST) return(NET_ROW_GREEN);
+      break;
+    case NETPLAY_SUB_ROW:
+      if(playing && owner == NETRADIO_OWNER_SUBSONIC) return(NET_ROW_GREEN);
+      break;
+    case NETPLAY_SMB_ROW:
+    case NETPLAY_DAV_ROW:
+    {
+      if(!playing || owner != NETRADIO_OWNER_SHARE) break;
+      // A share file keeps its transport in the path: Samba is a LittleFS-like
+      // path, WebDAV is the http URL that was streamed.
+      const char *path = netRadioFilePath();
+      const bool dav = (path[0] && strncmp(path, "http", 4) == 0);
+      if(dav == (row == NETPLAY_DAV_ROW)) return(NET_ROW_GREEN);
+      break;
+    }
+    default:
+      break;
+  }
+  return(TH.freq_hl_sel);
+}
+
+// 左上角固定的“下箭头”滚动条：5 宽 × 20 高，4 个箭头为一组（每个 4 行），
+// 组内颜色按 红→绿→白→蓝 循环，箭头之间的空隙与左侧面板同底色。
+// 播放时每 200ms 整体向下移动 1px，按 16px（4 个箭头）取模循环，不会回弹。
+// 网络收音机 / 播客 / Samba / WebDAV / Subsonic 播放时都用同一个位置。
+template <typename G>
+static void drawLevelMeterOn(G &g)
+{
+  const int W = 5, H = 20, TILE_H = 4, ROUND = TILE_H * 4;
+  const int x = 2, y = 4;              // 显示屏最左边（网络播放框内左上角）
+  static const uint16_t cycle[4] =
+  {
+    0xF800,  // 红
+    0x07E0,  // 绿
+    0xFFFF,  // 白
+    0x001F,  // 蓝
+  };
+  // 5×4 的向下箭头：两条斜边在中间汇成尖，最后一行留作空隙。
+  static const uint8_t arrow[TILE_H][W] =
+  {
+    {1, 0, 0, 0, 1},
+    {0, 1, 0, 1, 0},
+    {0, 0, 1, 0, 0},
+    {0, 0, 0, 0, 0},
+  };
+
+  const int st = netRadioState();
+  const bool playing = (st == NETRADIO_PLAYING || st == NETRADIO_CONNECTING) &&
+                       !netRadioPaused();
+  const int off = playing ? (int)((millis() / 200) % ROUND) : 0;
+
+  // 底色 + 细边框（上下各 1px）
+  g.fillRect(x - 1, y - 1, W + 2, H + 2, TH.menu_bg);
+  g.drawRect(x - 1, y - 1, W + 2, H + 2, netBorderDim());
+  g.fillRect(x, y, W, H, TH.menu_bg);
+
+  for(int row = 0; row < H; row++)
+  {
+    const int src = (row - off + ROUND) % ROUND;   // 减：图案整体向下滚
+    const int tile = src / TILE_H;
+    const int ty = src % TILE_H;
+    for(int col = 0; col < W; col++)
+      if(arrow[ty][col]) g.fillRect(x + col, y + row, 1, 1, cycle[tile]);
+  }
+}
+
+static void drawLevelMeter()
+{
+  drawLevelMeterOn(spr);
+}
+
+// 只重绘左上角这一小块（约 7×22 像素）。箭头顺序和颜色都是固定的，所以
+// 不做高频快刷：只有下移跨过 1 像素（200ms）或播放/暂停切换时才画。
+void netLevelMeterFastTick()
+{
+  if(netPlayScreenOff()) return;
+  if(enterWaitUi || helpUi || failInfoUi || playerSeekUi || playerSysUi ||
+     playerLogUi || playerInfoUi || holdHintUi || playerMenuUi) return;
+  static uint32_t lastPhase = 0xFFFFFFFFu;
+  const int st = netRadioState();
+  const bool playing = (st == NETRADIO_PLAYING || st == NETRADIO_CONNECTING) &&
+                       !netRadioPaused();
+  // 播放时按 200ms 计相位（每 200ms 下移 1 像素）；暂停/停止用固定值，
+  // 进入静止画面时只画一次。
+  const uint32_t phase = playing ? (millis() / 200) : 0xFFFFFFFEu;
+  if(phase == lastPhase) return;
+  lastPhase = phase;
+  drawLevelMeterOn(tft);
+}
+
+// R188F 治本：起播冻结期不重画整屏（drawScreen 整条链实测 200~543 ms，抢 HE-AAC
+// 解码核导致"卡卡卡"）。只把进度条 + 时间码两小块直接画到物理屏 tft，绕开 spr 的
+// 整屏 fillSprite/中文测量/pushSprite。发射后 6 s 或首声到达即解冻，恢复全量重画。
+// 用 tft 直画（与 drawLevelMeterOn 同范式）；只在播放页、无覆盖弹窗时执行。
+void netPlayProgressFastTick()
+{
+  // R191l: 电视播放时视频由 netTvTick 直刷物理屏的 PANE 区(y=28..146)。
+  // 本函数每 500ms 用 tft.fillRect(112,107,188,22) 擦进度条+时间码，
+  // 正好落在视频区内部，把画面中间周期性擦成黑条 —— 用户看到"打闪"。
+  // 电视是直播，没有进度/时长概念，直接跳过；进度条只在音频电台显示。
+  if(netTvActive()) return;
+  if(netPlayScreenOff()) return;
+  if(currentCmd != CMD_NETPLAY || !playerUi) return;
+  if(enterWaitUi || helpUi || failInfoUi || playerMenuUi || playerSysUi ||
+     playerLogUi || playerInfoUi || holdHintUi || playerSeekUi || searchUi) return;
+
+  const int progW = PANE_W - 40;
+  const int progX = PANE_X + 20;
+  uint32_t dur = netRadioDuration();
+  uint32_t cur = netRadioElapsed();
+  if(dur && cur > dur) cur = dur;
+
+  // 擦掉旧进度条 + 圆点 + 时间码那几行（面板底色 TH.bg），再局部重画。
+  tft.fillRect(progX - 4, 107, progW + 8, 22, TH.bg);
+  tft.fillRect(progX, 110, progW, 3, TH.scale_line);
+  int fill = dur ? (int)((uint64_t)cur * progW / dur) : 0;
+  if(fill > 0) tft.fillRect(progX, 110, fill, 3, TH.freq_hl_sel);
+  tft.fillCircle(progX + fill, 111, 3, TH.freq_hl_sel);
+
+  char tbuf[16], tline[40];
+  formatTime(tbuf, sizeof(tbuf), cur);
+  if(dur)
+  {
+    char rem[16];
+    formatTime(rem, sizeof(rem), dur > cur ? dur - cur : 0);
+    snprintf(tline, sizeof(tline), "%s / -%s", tbuf, rem);
+  }
+  else
+    snprintf(tline, sizeof(tline), "%s / --:--", tbuf);
+  tft.setTextDatum(TC_DATUM);
+  tft.setTextColor(TH.text, TH.bg);
+  tft.drawString(tline, PANE_CX, 118, FONT_SMALL);
+}
+
+void drawNetPlayDesktop()
+{
+  if(enterWaitUi)
+  {
+    drawNetEnterPrompt();
+    drawWiFiIndicator(PANE_X + PANE_W - 9, PANE_Y + 1);
+    return;
+  }
+
+  // R191q: 网络电视点频道起播后，整屏重画成「左 20x170 菜单框 + 右 300x170
+  // 视频框」，不再画网络播放桌面的 92px 侧栏——否则视频只能挤在 220px 小窗。
+  // 点屏幕任意处返回频道列表（clickNetPlayBack）、旋转换台，逻辑都不变。
+  if(playerUi && netTvActive())
+  {
+    drawTvFullscreen();
+    return;
+  }
+
+  const int total = netPlayDeskCount();
+  if(netPlayDeskIdx >= total) netPlayDeskIdx = 0;
+
+  // Left box: the receiver's sidebar menu, stretched to the full height.
+  const int bx = MENU_OFFSET_X, by = 2;
+  const int bw = 76 + MENU_DELTA_X, bh = 166;
+  spr.fillRoundRect(bx, by, bw, bh, 4, TH.menu_bg);
+  spr.drawRoundRect(bx, by, bw, bh, 4, netBorder());
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(TH.menu_hdr, TH.menu_bg);
+  spr.drawString("网络播放", bx + bw / 2, by + 12, FONT_SMALL);
+  spr.drawLine(bx + 1, by + 23, bx + bw - 1, by + 23, netBorder());
+
+  // Five source rows, spread down the taller box. The hold-menu paints over
+  // this area with the same layout while it is open. They sit a little higher
+  // than before to leave room for the battery box underneath.
+  for(int i = -2 ; i < 3 ; i++)
+  {
+    const int idx = abs((netPlayDeskIdx + total + i) % total);
+    const bool selected = (i == 0);
+    const int cy = by + 88 + i * 20;
+    const char *label;
+
+    if(idx == NETPLAY_RADIO_ROW) label = "网络收音机";
+    else if(idx == NETPLAY_QTMFM_ROW) label = "蜻蜓FM";
+    else if(idx == NETPLAY_SEARCH_ROW) label = "电台搜索";
+    else if(idx == NETPLAY_PODCAST_ROW) label = "播客";
+    else if(idx == NETPLAY_SMB_ROW) label = "Samba";
+    else if(idx == NETPLAY_DAV_ROW) label = "WebDAV";
+    else if(idx == NETPLAY_SUB_ROW) label = "Subsonic";
+    else if(idx == NETPLAY_TV_ROW) label = "网络电视";
+    else if(idx == NETPLAY_RECENT_ROW) label = "最近播放";
+    else if(idx == NETPLAY_HINT_ROW) label = "提示";
+    else
+      label = netPlayExtras[netPlayExtraIndex(idx)];
+
+    if(selected)
+      spr.fillRoundRect(bx + 6, cy - 8, bw - 10, 16, 2, TH.menu_hl_bg);
+
+    // Same rule for every source row: green = that source is streaming, red =
+    // its radio station failed, otherwise yellow (selected row: normal text).
+    uint16_t fg = netPlayRowColor(idx, selected);
+    spr.setTextColor(fg, selected ? TH.menu_hl_bg : TH.menu_bg);
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(label, bx + bw / 2, cy, FONT_SMALL);
+  }
+
+  // Source-list scroll bar: five rows out of six are on screen. It stops above
+  // the battery box.
+  int deskTop = netPlayDeskIdx - 2;
+  if(deskTop < 0) deskTop = 0;
+  if(deskTop > total - 5) deskTop = (total > 5) ? total - 5 : 0;
+  drawNetScrollBar(bx + bw - 4, by + 26, bh - 32 - 28, deskTop, 5, total);
+
+  // Battery box in the strip under the source list: same width as the 网络播放
+  // box, gauge on the left, charge percentage on the right.
+  {
+    const int bbx = bx + 4, bby = by + 140, bbw = bw - 8, bbh = 24;
+    spr.fillRoundRect(bbx, bby, bbw, bbh, 4, TH.menu_bg);
+    spr.drawRoundRect(bbx, bby, bbw, bbh, 4, netBorder());
+    drawBatteryGauge(bbx + 5, bby + 4, TH.menu_bg);
+
+    char pct[8];
+    const int percent = batteryPercent();
+    if(percent < 0) strlcpy(pct, "--", sizeof(pct));
+    else snprintf(pct, sizeof(pct), "%d%%", percent);
+    spr.setTextDatum(MR_DATUM);
+    spr.setTextColor(TH.text, TH.menu_bg);
+    spr.drawString(pct, bbx + bbw - 5, bby + bbh / 2, FONT_SMALL);
+  }
+
+  drawNetPlayPane();
+
+  // No status bar any more: a transient hint (or the missing-Wi-Fi warning)
+  // takes over the pane header for as long as it is relevant. The 文件属性
+  // readout keeps its own header.
+  const char *hint = NULL;
+  if(!playerInfoUi && !searchUi)
+  {
+    if(millis() < deskHintUntil && deskHint[0]) hint = deskHint;
+    else if(WiFi.status() != WL_CONNECTED && netRadioState() == NETRADIO_IDLE)
+      hint = "未连WiFi 请先在Wi-Fi页联网";
+  }
+
+  if(hint)
+  {
+    spr.fillRect(PANE_X + 2, PANE_Y + 1, PANE_W - 4, 21, TH.menu_bg);
+    spr.setTextDatum(TC_DATUM);
+    spr.setTextColor(NET_HINT, TH.menu_bg);
+    spr.drawString(fitText(String(hint), PANE_W - 44, FONT_SMALL).c_str(),
+                   PANE_CX, PANE_Y + 4, FONT_SMALL);
+  }
+
+  // 左上角的下箭头滚动条：先画提示条，再画它，提示不会盖住。
+  // 电台搜索页同样保留（搜索框从 x=15 起，不重叠），播放时滚、暂停时静止。
+  drawLevelMeter();
+
+  if(helpUi) drawNetHelp();
+  if(failInfoUi) drawNetFailInfo();
+  if(holdHintUi) drawNetHoldHint(holdHintUi);
+  if(playerSeekUi) drawNetSeek();
+
+  // 右上角固定的 Wi-Fi 状态图标（圆心距屏幕右边缘 13px、边框内），一直显示：
+  // 放在最后画，说明/文件属性/系统信息/日志/搜索等整页覆盖层也压不住它。
+  drawWiFiIndicator(PANE_X + PANE_W - 9, PANE_Y + 1);
+}
+
+//
+// Now-playing view, drawn compactly in the desktop's right pane: title,
+// codec/bitrate row, progress bar with times, moving spectrum bars.
+//
+
+// Shrink text with a trailing ellipsis until it fits maxW.
+static String fitText(const String &text, int maxW, const lgfx::IFont *font)
+{
+  if(spr.textWidth(text.c_str(), font) <= maxW) return(text);
+  String out = text;
+  while(out.length())
+  {
+    // Remove one whole UTF-8 character (its continuation bytes included).
+    out.remove(out.length() - 1);
+    while(out.length() && ((uint8_t)out[out.length() - 1] & 0xC0) == 0x80)
+      out.remove(out.length() - 1);
+    if(spr.textWidth((out + "…").c_str(), font) <= maxW)
+      return(out + "…");
+  }
+  return(String("…"));
+}
+
+static void formatTime(char *buf, size_t len, uint32_t sec)
+{
+  snprintf(buf, len, "%u:%02u", (unsigned)(sec / 60), (unsigned)(sec % 60));
+}
+
+// File label without a trailing audio extension. Subsonic track titles
+// ("S.H.E - 不想长大") must stay intact, so only known extensions are cut.
+static String stripAudioExt(String title)
+{
+  static const char *const exts[] =
+  {
+    ".mp3", ".flac", ".m4a", ".aac", ".wav", ".ogg", ".opus", ".wma",
+    ".ape", ".m3u", ".m3u8", ".mp4", ".aif", ".aiff", ".dsf", ".wv",
+  };
+  const int dot = title.lastIndexOf('.');
+  if(dot <= 0) return(title);
+  String ext = title.substring(dot);
+  ext.toLowerCase();
+  for(int i = 0; i < (int)ITEM_COUNT(exts); i++)
+    if(ext == exts[i]) return(title.substring(0, dot));
+  return(title);
+}
+
+// Menu row label; rows whose text carries live state are built by the
+// caller (volume, play order) or right here (熄屏 / 休眠 countdown values).
+static const char *playerMenuTitle(int idx)
+{
+  static char buf[24];
+  switch(idx)
+  {
+    case PM_MAIN: return("主页");
+    case PM_RADIO: return("收音机");
+    case PM_VOL: return("音量");
+    case PM_BRI:
+      snprintf(buf, sizeof(buf), "亮度%u",
+               (unsigned)(netBrightness ? netBrightness : currentBrt));
+      return(buf);
+    case PM_BLANK:
+      if(!netBlankSec) return("熄屏 关");
+      snprintf(buf, sizeof(buf), "熄屏%us", (unsigned)netBlankSec);
+      return(buf);
+    case PM_SLEEP:
+      if(!netSleepMin) return("休眠 关");
+      snprintf(buf, sizeof(buf), "休眠%u分", (unsigned)netSleepMin);
+      return(buf);
+    case PM_PLAY:
+      if(netRadioState() == NETRADIO_PLAYING && !netRadioPaused())
+        return("暂停");
+      return("播放");
+    case PM_PLAYER: return("播放界面");
+    case PM_SEEK: return("快进快退");
+    case PM_THEME: return("主题");
+    case PM_AUDIO: return("音频输出");
+    case PM_INFO: return("文件属性");
+    case PM_FAV: return("收藏当前");
+    case PM_STOP: return("停止播放");
+    case PM_HELP: return("使用说明");
+    case PM_SYSINFO: return("系统信息");
+    case PM_LOG: return("运行日志");
+    case PM_REBOOT: return("软重启");
+    default: return("关闭设置");
+  }
+}
+
+bool netPlayerMenuActive()
+{
+  return(playerMenuUi);
+}
+
+bool netPlaySysInfoActive()
+{
+  return(playerSysUi || playerLogUi);
+}
+
+// 搜索页自己的短按动作（0.4 s 提示后松开触发），和普通播放器的「返回」
+// 完全分开：
+//   左侧 → 进右侧电台区（和点键盘「选」完全一样，没结果也照样进）
+//   右侧 → 回左侧「选」键
+// 返回 true 表示这次短按已被搜索页消化，调用方不要再走 clickNetPlayBack()。
+bool netPlaySearchShortStep()
+{
+  if(!searchUi) return(false);
+  if(searchRowLevel == 2)
+  {
+    searchRow = SEARCH_KEY_ROWS - 1;
+    searchCol = SEARCH_KEY_COLS - 1;
+    searchRowLevel = 1;
+    return(true);
+  }
+  if(searchMatchCount > 0)
+  {
+    searchRowLevel = 2;
+    if(searchListCursor < 0) searchListCursor = 0;
+    if(searchListCursor >= searchMatchCount)
+      searchListCursor = searchMatchCount - 1;
+    searchListScroll = 0;
+    if(searchListCursor >= SEARCH_KEY_ROWS)
+      searchListScroll = searchListCursor - (SEARCH_KEY_ROWS - 1);
+  }
+  else
+  {
+    // 和点「选」一致：没有匹配台也进右侧空区，编码器只动右侧。
+    searchRowLevel = 2;
+    searchListCursor = SEARCH_KEY_ROWS - 1;
+    searchListScroll = 0;
+  }
+  return(true);
+}
+
+// 搜索页 0.4 s 短按提示：左侧「选择电台→」，右侧「←输入搜台」。
+// 0 表示当前不在搜索页，调用方用普通的「←返回」。
+uint8_t netPlaySearchHint()
+{
+  if(!searchUi) return(0);
+  return(searchRowLevel == 2 ? 4 : 3);
+}
+
+// Centred hold prompt, driven by the main loop's knob timing: "←返回" from
+// 0.4 s, "设置" from 1 s, taken down on release or when the sheet opens.
+void netPlayHoldHint(uint8_t mode)
+{
+  holdHintUi = mode;
+}
+
+// A 2 s hold on a 网络播放 screen opens the 设置 sheet (a release after 2 s
+// reports nothing at all). The 1.2 s hold in the main loop already opens it
+// while the knob is still down; this stays as the fallback. Idempotent: the
+// isolated hold fires every loop until the knob is released.
+void netPlayMenuOpen()
+{
+  // Panel blanked by the 熄屏 timer: the hold only brings the screen back.
+  if(netPanelOff)
+  {
+    netPanelSet(false);
+    return;
+  }
+  if(helpUi)
+  {
+    helpUi = false;
+    return;
+  }
+  if(playerMenuUi) return;
+  // A long press on the 播放失败 sheet dismisses it instead of opening 设置.
+  if(failInfoUi)
+  {
+    failInfoUi = false;
+    return;
+  }
+  playerMenuUi = true;
+  playerVolUi = false;
+  playerCfgUi = 0;
+  // The two timers may have been changed on the web page while the sheet was
+  // closed: adopt the stored values when it opens.
+  if((int)netBlankSec != netRadioBlankSeconds() ||
+     (int)netSleepMin != netRadioSleepMinutes())
+  {
+    netBlankSec = (uint16_t)netRadioBlankSeconds();
+    netSleepMin = (uint16_t)netRadioSleepMinutes();
+    netBlankDue = millis() + (uint32_t)netBlankSec * 1000UL;
+    netSleepDue = millis() + (uint32_t)netSleepMin * 60000UL;
+  }
+  playerMenuIdx = 0;
+  playerMenuTop = 0;
+  playerMenuAt = millis();
+}
+
+// Close the hold-menu after five seconds without any knob / click input.
+// Returns true when the menu was closed and the screen has to be redrawn.
+bool netPlayMenuTick()
+{
+  if(!playerMenuUi) return(false);
+  if(millis() - playerMenuAt < PLAYER_MENU_TIMEOUT) return(false);
+  // The idle timeout closes the sheet: store a value that was edited live.
+  netPersistEdit();
+  playerMenuUi = false;
+  playerVolUi = false;
+  playerCfgUi = 0;
+  return(true);
+}
+
+void drawNetPlayerMenu()
+{
+  // The 设置 sheet lives inside the left box, under its 设置 title, replacing
+  // the source list while it is open.
+  const int bx = MENU_OFFSET_X, by = 2;
+  const int bw = 76 + MENU_DELTA_X, bh = 166;
+
+  spr.fillRoundRect(bx, by, bw, bh, 4, TH.menu_bg);
+  spr.drawRoundRect(bx, by, bw, bh, 4, netBorder());
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(TH.menu_hdr, TH.menu_bg);
+  spr.drawString("设置", bx + bw / 2, by + 12, FONT_SMALL);
+  spr.drawLine(bx + 1, by + 23, bx + bw - 1, by + 23, netBorder());
+
+  // Five rows, carousel style: the selected item stays in the middle.
+  for(int i = -2; i < 3; i++)
+  {
+    const int item = abs((playerMenuIdx + PLAYER_MENU_COUNT + i) %
+                         PLAYER_MENU_COUNT);
+    const bool sel = (i == 0);
+    const int cy = by + 94 + i * 20;
+
+    if(sel)
+      spr.fillRoundRect(bx + 6, cy - 8, bw - 10, 16, 2, TH.menu_hl_bg);
+
+    char label[32];
+    if(item == PM_VOL)
+      snprintf(label, sizeof(label), "音量 %d", netRadioVolume());
+    else if(item == PM_LOOP)
+      snprintf(label, sizeof(label), "%s", netShareLoopName());
+    else
+      strlcpy(label, playerMenuTitle(item), sizeof(label));
+
+    // Same colour rule as the source list: yellow, selected text colour.
+    spr.setTextDatum(MC_DATUM);
+    spr.setTextColor(sel ? TH.text : TH.freq_hl_sel,
+                     sel ? TH.menu_hl_bg : TH.menu_bg);
+    if(item == PM_MAIN || item == PM_RADIO)
+    {
+      // The CN font only carries →, so the ← of "←主页"/"←收音机" is drawn here.
+      const int tw = spr.textWidth(label, FONT_SMALL);
+      const int tx = bx + bw / 2 + 5;
+      const int ax = tx - tw / 2 - 9;
+      const uint16_t ac = sel ? TH.text : TH.freq_hl_sel;
+      spr.drawFastHLine(ax, cy, 7, ac);
+      spr.drawLine(ax, cy, ax + 3, cy - 3, ac);
+      spr.drawLine(ax, cy, ax + 3, cy + 3, ac);
+      spr.drawString(label, tx, cy, FONT_SMALL);
+    }
+    else
+      spr.drawString(label, bx + bw / 2, cy, FONT_SMALL);
+  }
+
+  // Scroll bar on the right edge: where you are in the ten entries.
+  int top = playerMenuIdx - 2;
+  if(top < 0) top = 0;
+  if(top > PLAYER_MENU_COUNT - 5) top = PLAYER_MENU_COUNT - 5;
+  drawNetScrollBar(bx + bw - 4, by + 26, bh - 32, top, 5, PLAYER_MENU_COUNT);
+}
+
+static void drawNetPlayerPane()
+{
+  const bool playing = (netRadioState() == NETRADIO_PLAYING);
+  const bool paused = playing && netRadioPaused();
+  // Top band: the same codec / bitrate / signal strip the radio list uses, so
+  // Samba, WebDAV and Subsonic playback show their stream details as well.
+  drawNetPane("");
+  if(playing)
+    drawStreamStrip(PANE_Y + 2, 26);   // 顶部状态条：编码/码率/信号/音量
+  else
+  {
+    spr.setTextDatum(TC_DATUM);
+    spr.setTextColor(TH.menu_hdr, TH.menu_bg);
+    spr.drawString("正在播放", PANE_CX, PANE_Y + 4, FONT_SMALL);
+  }
+
+  // Title: file name without its audio extension, scrolled when too long.
+  // R188：起播预热期内不滚动（静态省略显示），省下逐帧 UTF-8 测量/裁剪开销；
+  // 窗口结束自动恢复滚动。文字内容不变，仅动画暂缓。
+  String title = stripAudioExt(String(netRadioFileLabel()));
+  if(!title.length()) title = "未在播放";
+  const bool warm = netPlayWarmup();
+  paneMarquee(title, paneRows[0], PANE_W - 16, TH.text, TH.menu_bg, !warm);
+
+  // Queue position (the codec / bitrate already sit in the top band).
+  // Subsonic reports the track's slot in the open playlist, Samba/WebDAV the
+  // slot in the folder queue, so both sources label the row the same way.
+  // R159：序号只在「这个文件真的属于那个队列」时才显示，否则播客/电台会
+  // 沿用上一次网盘队列的位置，出现「第 6 曲」这类串台。
+  const int ownerNow = netRadioFileOwner();
+  const int subTrack = (ownerNow == NETRADIO_OWNER_SUBSONIC) ? subsonicPlayingTrack() : -1;
+  const int pos = (ownerNow == NETRADIO_OWNER_SHARE) ? netShareQueuePos() : -1;
+  char info[48];
+  // R175：播客播放时，这一行带上「第 N/M 集」，与详情页「队列：第 N/M 集」
+  // 同口径，方便直接看出当前是订阅里的第几集。非播客状态保持原文案。
+  const int podTrack = (ownerNow == NETRADIO_OWNER_PODCAST) ? podcastPlaying() : -1;
+  if(subTrack >= 0)
+    snprintf(info, sizeof(info), "第 %d 曲", subTrack + 1);
+  else if(pos >= 0)
+    snprintf(info, sizeof(info), "第 %d 曲", pos + 1);
+  else if(paused)
+    strlcpy(info, "已暂停", sizeof(info));
+  else if(playing && podTrack >= 0)
+  {
+    const int podFeed = podcastPlayingFeed();
+    const int podTotal = (podFeed >= 0) ? podcastFeedItemCount(podFeed) : 0;
+    if(podTotal > 0)
+      snprintf(info, sizeof(info), "第 %d/%d 集", podTrack + 1, podTotal);
+    else
+      snprintf(info, sizeof(info), "第 %d 集", podTrack + 1);
+  }
+  else if(playing)
+    strlcpy(info, "正在播放", sizeof(info));
+  else if(netRadioState() == NETRADIO_CONNECTING)
+  {
+    // R181：点播后进入 CONNECTING（拉流 / 缓冲）时，原来落到底部「未在播放」，
+    // 看着像没点播成功。改成「缓冲中」+ 循环点数，播放页每 700ms 重绘一次
+    // （ats-mini.ino 的 animMs），点会随重绘 . → .. → ... → . 滚动。
+    static const char *const dots[3] = { ".", "..", "..." };
+    const int phase = (millis() / 700) % 3;
+    snprintf(info, sizeof(info), "缓冲中%s", dots[phase]);
+  }
+  else
+    strlcpy(info, "未在播放", sizeof(info));
+  paneText(info, paneRows[1], TH.menu_item);
+
+  // Progress bar with a round dot, centred, elapsed / remaining under it.
+  const int progW = PANE_W - 40;
+  const int progX = PANE_X + 20;
+  uint32_t dur = netRadioDuration();
+  uint32_t cur = netRadioElapsed();
+  if(dur && cur > dur) cur = dur;
+
+  spr.fillRect(progX, 110, progW, 3, TH.scale_line);
+  int fill = dur ? (int)((uint64_t)cur * progW / dur) : 0;
+  if(fill > 0) spr.fillRect(progX, 110, fill, 3, TH.freq_hl_sel);
+  spr.fillCircle(progX + fill, 111, 3, TH.freq_hl_sel);
+
+  char tbuf[16], tline[40];
+  formatTime(tbuf, sizeof(tbuf), cur);
+  if(dur)
+  {
+    char rem[16];
+    formatTime(rem, sizeof(rem), dur > cur ? dur - cur : 0);
+    snprintf(tline, sizeof(tline), "%s / -%s", tbuf, rem);
+  }
+  else
+    snprintf(tline, sizeof(tline), "%s / --:--", tbuf);
+
+  spr.setTextDatum(TC_DATUM);
+  spr.setTextColor(TH.text, TH.menu_bg);
+  spr.drawString(tline, PANE_CX, 118, FONT_SMALL);
+
+  // Spectrum bars along the bottom, moving while a track plays.
+  // R188：起播预热期内跳过频谱柱（纯装饰动画），窗口结束自动恢复，
+  // 把这几个 fillRect 与相位计算的时间也让给解码任务。
+  if(!warm)
+  {
+    static const uint8_t bars[12] = { 6, 14, 22, 26, 18, 10, 16, 24, 20, 12, 18, 8 };
+    const int barW = 4, gap = 4, nbars = (int)ITEM_COUNT(bars);
+    const int x0 = PANE_X + (PANE_W - (nbars * (barW + gap) - gap)) / 2;
+    const uint32_t phase = millis() / 200;
+    for(int i = 0; i < nbars; i++)
+    {
+      int hgt = bars[(i + phase) % nbars];
+      if(!playing || paused) hgt = 2;
+      spr.fillRect(x0 + i * (barW + gap), 164 - hgt, barW, hgt, TH.text);
+    }
+  }
+}
+
+// R191ak: 从频道视频 URL 里取代号（如 .../cctv1/av -> "cctv1"），供侧栏底部
+// 「换台」项显示。取不到（非标准 URL）或超长（≥16 字符）才回退到组内序号数字；
+// 一般长代号（如 cctv11 / cctv17）由调用方用 setTextSize 水平压缩塞进 40px 框。
+// R191am: 侧栏图标。drawSpeakerGlyph 定义在文件后面，这里先给个前置声明。
+template <typename G>
+static void drawSpeakerGlyph(G &g, int x, int y, uint16_t color);
+
+// 小太阳：中心实心圆 + 8 条短射线，整体约 10x10（R191ap 收紧）。
+template <typename G>
+static void drawSunGlyph(G &g, int cx, int cy, uint16_t color)
+{
+  g.fillCircle(cx, cy, 2, color);
+  g.drawLine(cx, cy - 3, cx, cy - 5, color);
+  g.drawLine(cx, cy + 3, cx, cy + 5, color);
+  g.drawLine(cx - 3, cy, cx - 5, cy, color);
+  g.drawLine(cx + 3, cy, cx + 5, cy, color);
+  g.drawLine(cx - 2, cy - 2, cx - 4, cy - 4, color);
+  g.drawLine(cx + 2, cy - 2, cx + 4, cy - 4, color);
+  g.drawLine(cx - 2, cy + 2, cx - 4, cy + 4, color);
+  g.drawLine(cx + 2, cy + 2, cx + 4, cy + 4, color);
+}
+
+// 返回（R191ap 修正方向）：↵ 形——右侧竖线下行，在右下角折向左，箭头朝左。
+template <typename G>
+static void drawBackGlyph(G &g, int cx, int cy, uint16_t color)
+{
+  g.drawLine(cx + 4, cy - 5, cx + 4, cy + 3, color);  // 右侧竖线
+  g.drawLine(cx - 2, cy + 3, cx + 4, cy + 3, color);  // 底部横线（直角在右下）
+  g.drawLine(cx - 2, cy + 3, cx + 1, cy + 1, color);  // 箭头朝左
+  g.drawLine(cx - 2, cy + 3, cx + 1, cy + 5, color);
+}
+
+// 主页：小房子，屋顶三角 + 房身矩形 + 门洞（用背景色挖空），约 10x10。
+template <typename G>
+static void drawHomeGlyph(G &g, int cx, int cy, uint16_t color, uint16_t bg)
+{
+  g.fillTriangle(cx, cy - 5, cx - 5, cy - 1, cx + 5, cy - 1, color);
+  g.fillRect(cx - 4, cy - 1, 8, 5, color);
+  g.fillRect(cx - 1, cy + 2, 2, 3, bg);
+}
+
+// R191ar / R191as / R191at / R191au: 网络电视播放窗——整屏 320x170 画两个框：
+//   左 40x170 侧栏，从上到下（R191ax 重排，无「菜单」无「熄屏」，十行等距 17px）：
+//     「换台」→ 组内第几条连接（纯数字）→ 频道代号两行（当前频道逗号前的名字
+//     如 cctv1，固定一行 4 字符、两行共 8 字符，超长只取前 8 个）→ 小喇叭 + 音量数值 → 小太阳 + 亮度数值
+//     → 「偏移」两行（上行标签、下行 +0.5 完整数值）→ 「返回」→「主页」文字行。
+//   tvBarSel 与视觉顺序一致：0 换台 / 1 音量 / 2 亮度 / 3 偏 / 4 返回 / 5 主页（六项）。
+//   默认光标仍在音量（1）；短按进入换台/音量/亮度/偏移编辑态（数值/代号变绿），
+//   旋转调数值/切频道/调偏移，再短按退出；返回/主页是动作项，短按立即执行。
+//   R191bg: 代号改取当前频道名（netTvChannelName，配置行逗号前的 cctv1 等），
+//   不再取分组名；编辑态旋转换台即时起播，代号随台变化。
+//   R191bh: 显示方式恢复「固定两行 4+4」——短名也按 4+4 切（cctv1→cctv/1），
+//   删掉 R191bg 的「短代号整串一行」分支；超长只取前 8 个字符，第 9 个往后丢。
+//   R191at「偏」显示：上行「偏移」标签，下行完整显示带符号与整数 0 的数值
+//   （+0.5 / -1.2 / +9.0，1.0 倍字号）。正值真实延迟音频 N×0.1 秒，
+//   负值直播无法提前只显示。
+//   右 280x170 视频框：netTvTick 在 pushSprite 之后直刷 tft；视频按 JPEG 实际
+//     尺寸等比 fit 进此框并上下左右居中（R191ag，只缩不放，零缩放时最快）。
+static void drawTvFullscreen()
+{
+  const int n = netTvGroupChannelCount(tvGroup);
+  const int cur = netTvCurrentChannel();
+  int pos = 0;
+  for(int i = 0; i < n; i++)
+    if(netTvChannelInGroup(tvGroup, i) == cur) { pos = i; break; }
+
+  // 左边侧栏（40x170）：标题贴顶，菜单项依次往下，频道号贴底。
+  spr.fillRoundRect(0, 0, 40, 170, 3, TH.menu_bg);
+  spr.drawRoundRect(0, 0, 40, 170, 3, netBorder());
+  spr.setTextDatum(MC_DATUM);   // 之后所有 drawString 都是水平+垂直居中，x=20 即左右居中
+  const bool tvBar = (playerBackMask & 16) && netTvActive();
+
+  char buf[16];
+  spr.setTextColor(TH.menu_hdr, TH.menu_bg);
+
+  // 侧栏行：选中项画高亮底 + 高亮字；编辑态时数值用绿色。
+  // R191au：删「菜单」「熄屏」，十行等距 17px 占满 40x170 侧栏。
+  const int rowY[10] = {9, 26, 43, 60, 77, 94, 111, 128, 145, 162};
+  //                   换台 序号 代号1 代号2 音量 亮度 偏移 数值 返回 主页
+  auto tvRowColor = [&](int sel)->uint16_t {
+    if(!tvBar || sel != tvBarSel) return TH.menu_item;
+    return TH.menu_hl_text;
+  };
+  auto tvRowBg = [&](int sel)->uint16_t {
+    if(tvBar && sel == tvBarSel) return TH.menu_hl_bg;
+    return TH.menu_bg;
+  };
+
+  // 换台（0）：「换台」标签 + 连接序号 + 代号两行，整块高亮（y≈1..69）。
+  // R191au：序号为纯数字（用户要求去掉 # 前缀）。R191ax：序号挪到「换台」正下方。
+  // R191bg：代号改取当前频道名（配置行逗号前的 cctv1/cctv2…，随换台变化），
+  // 不再取分组名「央视」。R191bh：固定两行 4+4 共 8 字符，短名也按 4+4 切，
+  // 超长只取前 8 个；每行 >36px 水平压缩（R191ay 行为保留）。
+  if(tvBar && tvBarSel == 0) spr.fillRoundRect(1, 1, 38, 68, 2, TH.menu_hl_bg);
+  spr.setTextColor(tvRowColor(0), tvRowBg(0));
+  spr.drawString("换台", 20, rowY[0], FONT_SMALL);
+  snprintf(buf, sizeof(buf), "%d", pos + 1);      // 组内第几条连接，紧贴「换台」下面
+  spr.drawString(buf, 20, rowY[1], FONT_SMALL);
+  // R191bg/R191bh: 显示当前频道的名字（逗号前，如 cctv1）；当前台无效时回退组内
+  // 第 pos 台，再回退分组名。R191ay: 代号按“字符”截取而非字节——中文不会从
+  // 字节中间截断成乱码；固定取前 8 个字符、每行 4 个分两行（R191bh 恢复）。
+  const char *grp = netTvChannelName(cur);
+  if(!grp || !grp[0]) grp = netTvChannelName(netTvChannelInGroup(tvGroup, pos));
+  if(!grp || !grp[0]) grp = netTvGroupName(tvGroup);
+  if(!grp) grp = "";
+  char line1[13], line2[13];                       // 4 个 UTF-8 字符最多 12 字节 + NUL
+  {
+    int ci = 0, di = 0;
+    char *dst = line1;
+    const char *p = grp;
+    line1[0] = line2[0] = 0;
+    while(*p && ci < 8)
+    {
+      const unsigned char c = (unsigned char)*p;
+      int cl = 1;
+      if((c & 0xE0) == 0xC0) cl = 2;
+      else if((c & 0xF0) == 0xE0) cl = 3;
+      else if((c & 0xF8) == 0xF0) cl = 4;
+      if(ci == 4) { dst = line2; di = 0; }
+      if(di + cl < (int)sizeof(line1)) { memcpy(dst + di, p, cl); di += cl; dst[di] = 0; }
+      p += cl; ci++;
+    }
+  }
+  spr.setTextColor((tvBar && tvBarSel == 0 && tvBarEditing) ? NET_ROW_GREEN
+                   : (tvBar && tvBarSel == 0) ? TH.menu_hl_text : TH.menu_hdr,
+                   tvRowBg(0));
+  spr.setTextSize(1.0f, 1.0f);   // 先归位再量宽，避免上次缩放残留
+  // R191bh: 固定两行 4+4，短代号也按 4+4 切（cctv1 → cctv / 1），
+  // 不再整串挤一行；每行 >36px 时水平压缩到 36px，画完恢复 1.0。
+  if(line1[0])
+  {
+    const int w = spr.textWidth(line1, FONT_SMALL);
+    if(w > 36) spr.setTextSize(36.0f / (float)w, 1.0f);
+    spr.drawString(line1, 20, rowY[2], FONT_SMALL);
+    spr.setTextSize(1.0f, 1.0f);
+  }
+  if(line2[0])
+  {
+    const int w = spr.textWidth(line2, FONT_SMALL);
+    if(w > 36) spr.setTextSize(36.0f / (float)w, 1.0f);
+    spr.drawString(line2, 20, rowY[3], FONT_SMALL);
+    spr.setTextSize(1.0f, 1.0f);
+  }
+
+  // 音量（1）：小喇叭 + 右侧数字
+  if(tvBar && tvBarSel == 1) spr.fillRoundRect(1, rowY[4] - 7, 38, 14, 2, TH.menu_hl_bg);
+  snprintf(buf, sizeof(buf), "%d", netRadioVolume());
+  const int volNumW = spr.textWidth(buf, FONT_SMALL);
+  const int volIconW = 6, volGap = 2;
+  const int volX = 20 - (volIconW + volGap + volNumW) / 2;
+  drawSpeakerGlyph(spr, volX, rowY[4] - 9, tvRowColor(1));
+  spr.setTextColor((tvBar && tvBarSel == 1 && tvBarEditing) ? NET_ROW_GREEN
+                   : (tvBar && tvBarSel == 1) ? TH.menu_hl_text : TH.menu_hdr,
+                   tvRowBg(1));
+  spr.drawString(buf, volX + volIconW + volGap + volNumW / 2, rowY[4], FONT_SMALL);
+
+  // 亮度（2）：小太阳 + 右侧数字
+  if(tvBar && tvBarSel == 2) spr.fillRoundRect(1, rowY[5] - 7, 38, 14, 2, TH.menu_hl_bg);
+  snprintf(buf, sizeof(buf), "%u", (unsigned)(netBrightness ? netBrightness : currentBrt));
+  const int briNumW = spr.textWidth(buf, FONT_SMALL);
+  const int briIconW = 10, briGap = 2;
+  const int briX = 20 - (briIconW + briGap + briNumW) / 2;
+  drawSunGlyph(spr, briX + 5, rowY[5], tvRowColor(2));
+  spr.setTextColor((tvBar && tvBarSel == 2 && tvBarEditing) ? NET_ROW_GREEN
+                   : (tvBar && tvBarSel == 2) ? TH.menu_hl_text : TH.menu_hdr,
+                   tvRowBg(2));
+  spr.drawString(buf, briX + briIconW + briGap + briNumW / 2, rowY[5], FONT_SMALL);
+
+  // 偏（3）/ R191at：上行「偏移」标签，下行完整显示 +/- 与整数 0（如 +0.5）。
+  if(tvBar && tvBarSel == 3) spr.fillRoundRect(1, rowY[6] - 8, 38, 34, 2, TH.menu_hl_bg);
+  const uint16_t offLabelColor = tvRowColor(3);
+  spr.setTextColor(offLabelColor, tvRowBg(3));
+  spr.drawString("偏移", 20, rowY[6], FONT_SMALL);   // y=111
+  const int8_t offNow = netRadioAudioOffset();
+  const bool offNeg = offNow < 0;
+  const int offMag = abs((int)offNow);
+  const uint16_t offColor = (tvBar && tvBarSel == 3 && tvBarEditing) ? NET_ROW_GREEN
+                          : (tvBar && tvBarSel == 3) ? TH.menu_hl_text : TH.menu_hdr;
+  spr.setTextColor(offColor, tvRowBg(3));
+  char offBuf[8];
+  snprintf(offBuf, sizeof(offBuf), "%c%d.%d", offNeg ? '-' : '+', offMag / 10, offMag % 10);
+  spr.drawString(offBuf, 20, rowY[7], FONT_SMALL);   // y=128
+
+  // 返回（4）/ 主页（5）：文字行（R191ax：返回箭头/小房子图标改「返回」「主页」两字）。
+  if(tvBar && tvBarSel == 4) spr.fillRoundRect(1, rowY[8] - 7, 38, 14, 2, TH.menu_hl_bg);
+  spr.setTextColor(tvRowColor(4), tvRowBg(4));
+  spr.drawString("返回", 20, rowY[8], FONT_SMALL);
+  if(tvBar && tvBarSel == 5) spr.fillRoundRect(1, rowY[9] - 7, 38, 14, 2, TH.menu_hl_bg);
+  spr.setTextColor(tvRowColor(5), tvRowBg(5));
+  spr.drawString("主页", 20, rowY[9], FONT_SMALL);
+
+  // 右边视频框（280x170）：先把当前完整帧画进 sprite，pushSprite 上去就带
+  // 画面，首帧未到时是干净背景，不会闪黑。
+  spr.fillRoundRect(40, 0, 280, 170, 3, TH.bg);
+  spr.drawRoundRect(40, 0, 280, 170, 3, netBorder());
+  netTvPaintSprite();
+}
+
+// 原 pane 分派路径也统一走全屏布局（画桌面时已提前返回，这里是兜底）。
+static void drawTvPlayerPane()
+{
+  drawTvFullscreen();
+}
+
+// Human-readable file size for the 文件属性 readout.
+static String formatSize(uint32_t bytes)
+{
+  char buf[24];
+  if(bytes >= 1024UL * 1024UL)
+    snprintf(buf, sizeof(buf), "%.1f MB", bytes / 1048576.0);
+  else if(bytes >= 1024UL)
+    snprintf(buf, sizeof(buf), "%u KB", (unsigned)(bytes / 1024));
+  else
+    snprintf(buf, sizeof(buf), "%u B", (unsigned)bytes);
+  return(String(buf));
+}
+
+// 未播放的文件也要能显示码率/音频/时长：读文件头 1 KB 解析（WAV/FLAC/MP3）。
+struct MediaHead
+{
+  bool valid;
+  uint32_t kbps, rate, secs;
+  uint8_t ch, bits;
+};
+
+static uint32_t mhLe32(const uint8_t *p)
+{
+  return((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
+}
+static uint16_t mhLe16(const uint8_t *p)
+{
+  return((uint16_t)(p[0] | (p[1] << 8)));
+}
+
+static void parseMediaHead(const uint8_t *b, int n, uint32_t fileSize, MediaHead &m)
+{
+  m.valid = false; m.kbps = 0; m.rate = 0; m.secs = 0; m.ch = 0; m.bits = 0;
+  if(n < 16) return;
+
+  if(!memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WAVE", 4))
+  {
+    uint32_t dataSize = 0;
+    int pos = 12;
+    while(pos + 8 <= n)
+    {
+      const uint32_t csz = mhLe32(b + pos + 4);
+      if(!memcmp(b + pos, "fmt ", 4) && pos + 24 <= n)
+      {
+        m.ch   = (uint8_t)mhLe16(b + pos + 10);
+        m.rate = mhLe32(b + pos + 12);
+        m.bits = (uint8_t)mhLe16(b + pos + 22);
+      }
+      else if(!memcmp(b + pos, "data", 4))
+      {
+        dataSize = csz;
+        break;
+      }
+      pos += 8 + (int)csz + (int)(csz & 1);
+    }
+    if(!dataSize && fileSize > 44) dataSize = fileSize - 44;
+    if(m.rate && m.ch && m.bits)
+    {
+      m.kbps = (uint32_t)((uint64_t)m.rate * m.ch * m.bits / 1000);
+      if(dataSize)
+        m.secs = (uint32_t)((uint64_t)dataSize * 8 /
+                            ((uint64_t)m.rate * m.ch * m.bits));
+      m.valid = true;
+    }
+    return;
+  }
+
+  if(!memcmp(b, "fLaC", 4) && n >= 42)
+  {
+    const uint8_t *s = b + 8;   // STREAMINFO 负载
+    m.rate = ((uint32_t)s[10] << 12) | ((uint32_t)s[11] << 4) | (s[12] >> 4);
+    m.ch   = (uint8_t)(((s[12] >> 1) & 7) + 1);
+    m.bits = (uint8_t)((((s[12] & 1) << 4) | (s[13] >> 4)) + 1);
+    const uint64_t total = ((uint64_t)(s[13] & 0x0F) << 32) |
+                           ((uint32_t)s[14] << 24) | ((uint32_t)s[15] << 16) |
+                           ((uint32_t)s[16] << 8) | s[17];
+    if(m.rate)
+    {
+      if(total) m.secs = (uint32_t)(total / m.rate);
+      if(m.secs) m.kbps = (uint32_t)((uint64_t)fileSize * 8 / m.secs / 1000);
+      m.valid = true;
+    }
+    return;
+  }
+
+  // MP3：先跳过 ID3v2 标签（标签填充里常有假同步字，R73 的 16:08 就是
+  // 把它当成了首帧），再按帧长跳到下一帧互验；时长按 CBR 估。
+  int start = 0;
+  if(n >= 10 && !memcmp(b, "ID3", 3))
+  {
+    // syncsafe 长度：每字节只用低 7 位，10 字节头 + 标签体，footer 再 +10。
+    start = 10 + (((int)(b[6] & 0x7F) << 21) | ((int)(b[7] & 0x7F) << 14) |
+                  ((int)(b[8] & 0x7F) << 7) | (int)(b[9] & 0x7F));
+    if(b[5] & 0x10) start += 10;
+    // 标签比 4 KB 探测缓冲还长（常见于带封面的大标签）：读不到真帧，宁可
+    // 时长留空，也不要再拿标签里的假同步字算出一个错值。
+    if(start < 0 || start + 4 > n) return;
+  }
+  for(int i = start; i + 4 <= n; i++)
+  {
+    if(b[i] != 0xFF || (b[i + 1] & 0xE0) != 0xE0) continue;
+    if(((b[i + 1] >> 3) & 3) != 3) continue;          // 只认 MPEG1
+    const uint8_t brI = (b[i + 2] >> 4) & 15;
+    const uint8_t srI = (b[i + 2] >> 2) & 3;
+    if(brI == 0 || brI == 15 || srI == 3) continue;
+    static const uint16_t brTab[16] = {0, 32, 40, 48, 56, 64, 80, 96,
+                                       112, 128, 160, 192, 224, 256, 320, 0};
+    static const uint32_t srTab[3]  = {44100, 48000, 32000};
+    // 帧长 = 144×码率/采样率 + padding；下一帧必须还是同一个 MPEG1 同步头，
+    // 否则这只是标签/填充里的假同步（320 kbps 一帧 1044 B，缓冲必须 ≥ 2 帧）。
+    if(i + 4 + 4 <= n)
+    {
+      const int flen = 144 * (int)brTab[brI] * 1000 / (int)srTab[srI] +
+                       (int)((b[i + 2] >> 1) & 1);
+      const int nx = i + flen;
+      if(nx + 4 <= n &&
+         (b[nx] != 0xFF || (b[nx + 1] & 0xE0) != 0xE0 ||
+          ((b[nx + 1] >> 3) & 3) != 3 ||
+          ((b[nx + 2] >> 4) & 15) != brI))
+        continue;
+    }
+    m.kbps = brTab[brI];
+    m.rate = srTab[srI];
+    m.ch   = ((b[i + 3] >> 6) == 3) ? 1 : 2;
+    if(fileSize && m.kbps)
+      m.secs = (uint32_t)((uint64_t)fileSize * 8 / ((uint64_t)m.kbps * 1000));
+    m.valid = true;
+    return;
+  }
+}
+
+// 同一条目只读一次，避免属性页每次重画都发网络请求。
+static char mhKeyBuf[192] = "";
+static uint32_t mhCachedSize = 0;
+static MediaHead mhCachedVal;
+
+static MediaHead mediaHeadFor(const char *enc, uint32_t fileSize)
+{
+  if(enc && *enc && !strcmp(mhKeyBuf, enc) && mhCachedSize == fileSize)
+    return(mhCachedVal);
+  MediaHead m;
+  m.valid = false; m.kbps = 0; m.rate = 0; m.secs = 0; m.ch = 0; m.bits = 0;
+  // 4096：320 kbps 一帧 1044 B，至少装两帧才能互验（R73）。
+  static uint8_t buf[4096];   // 放 .bss，避免占 8 KB 主循环栈
+  int got = netSharePeek(enc, buf, sizeof(buf));
+  // 带封面的 MP3 的 ID3v2 标签经常超过 4 KB：按标签长度再取一次，直接读到
+  // 真实帧，否则 parseMediaHead 只能放弃，码率/音频/时长会整片空着。
+  if(got >= 10 && !memcmp(buf, "ID3", 3))
+  {
+    uint32_t tagEnd = 10 + (((uint32_t)(buf[6] & 0x7F) << 21) |
+                            ((uint32_t)(buf[7] & 0x7F) << 14) |
+                            ((uint32_t)(buf[8] & 0x7F) << 7) |
+                            (uint32_t)(buf[9] & 0x7F));
+    if(buf[5] & 0x10) tagEnd += 10;      // ID3v2.4 footer
+    if(tagEnd + 4 > (uint32_t)got && tagEnd + 4 < fileSize)
+    {
+      const int got2 = netSharePeekAt(enc, tagEnd, buf, sizeof(buf));
+      if(got2 > 0) got = got2;
+    }
+  }
+  if(got > 0) parseMediaHead(buf, got, fileSize, m);
+  strlcpy(mhKeyBuf, enc ? enc : "", sizeof(mhKeyBuf));
+  mhCachedSize = fileSize;
+  mhCachedVal = m;
+  return(mhCachedVal);
+}
+
+// 属性页的文件头探测放后台（R86）：打开属性页时不再同步等 1~2 次 Range
+// 请求（服务器慢时整机界面卡 700 ms 左右），先显示「读取中…」，探测完
+// 由 mediaHeadTick() 触发重画补上。
+static char mhAskKey[192];
+static uint32_t mhAskSize = 0;
+static volatile bool mhBusy = false;
+static volatile bool mhDone = false;
+
+static void mediaHeadTask(void *)
+{
+  mediaHeadFor(mhAskKey, mhAskSize);   // 结果进 mediaHeadFor 的单条缓存
+  mhBusy = false;
+  mhDone = true;
+  vTaskDelete(nullptr);
+}
+
+// pending = true 表示后台还在读，调用方先显示「读取中…」。
+static MediaHead mediaHeadAsync(const char *enc, uint32_t fileSize, bool &pending)
+{
+  pending = false;
+  if(enc && *enc && !strcmp(mhKeyBuf, enc) && mhCachedSize == fileSize)
+    return(mhCachedVal);
+  MediaHead m;
+  m.valid = false; m.kbps = 0; m.rate = 0; m.secs = 0; m.ch = 0; m.bits = 0;
+  if(!enc || !*enc) return(m);
+  mhDone = false;                       // 这一条还没读过，等新结果
+  if(mhBusy)
+  {
+    pending = true;
+    return(m);
+  }
+  strlcpy(mhAskKey, enc, sizeof(mhAskKey));
+  mhAskSize = fileSize;
+  mhBusy = true;
+  if(xTaskCreatePinnedToCore(mediaHeadTask, "mhead", 16384, nullptr, 1,
+                             nullptr, 0) != pdPASS)
+  {
+    mhBusy = false;
+    return(mediaHeadFor(enc, fileSize));   // 起不了任务就退回同步读
+  }
+  pending = true;
+  return(m);
+}
+
+bool mediaHeadTick()
+{
+  if(!mhDone) return(false);
+  mhDone = false;
+  return(true);
+}
+
+// 文件属性: the current file/stream (name, type, source, path, size, codec,
+// audio, duration), its queue/paging position and the player state (volume,
+// loop, playing/paused), wrapped inside the right pane. Device/network
+// readouts live on the 系统信息 page. Rotating scrolls when the list is longer
+// than one screen; a click closes it.
+static void drawNetFileInfo()
+{
+  drawNetPane("文件属性");
+
+  const int lineH    = 16;
+  // Seven rows end at PANE_Y + 142; the footer is at PANE_Y + 150, so eight
+  // rows would overlap it.
+  const int maxLines = 7;
+  const int x        = PANE_X + 10;
+  const int maxW     = PANE_W - 20;
+
+  const int station = netRadioCurrent();
+  const bool playing = (netRadioState() != NETRADIO_IDLE);
+  const bool playingFile = playing && netRadioFileLabel()[0];
+  const int fileOwner = playingFile ? netRadioFileOwner() : NETRADIO_OWNER_NONE;
+
+  String name, dir, path, server;
+  String source = "—";
+  String type = "—";
+  uint32_t size = 0;
+  bool folder = false;
+  MediaHead head = {false, 0, 0, 0, 0, 0};
+  bool headPending = false;
+
+  // 文件属性跟随光标：浏览网盘时，光标停在哪个文件/文件夹，就显示它的
+  // 属性；只有光标不在具体条目上（空列表等）才回退到正在播放的内容。
+  bool fromBrowser = false;
+  if(shareUi && netShareActiveBackend())
+  {
+    int idx = -1;
+    const int kind = shareRowKind(shareCursor, &idx);
+    if(kind == 0 && idx >= 0 && idx < netShareEntryCount())
+    {
+      name = netShareEntryName(idx);
+      folder = netShareEntryIsDir(idx);
+      if(folder) name += "（文件夹）";
+      else size = netShareEntrySize(idx);
+      // 没在播也读一下文件头，属性页才能显示码率/音频/时长（WebDAV / Samba 都行）。
+      if(!folder && size)
+      {
+        if(netShareActiveBackend() == NETSHARE_DAV)
+          head = mediaHeadAsync(netShareEntryEnc(idx), size, headPending);
+        else if(netShareActiveBackend() == NETSHARE_SMB)
+        {
+          // Samba 的 enc 是空串：这里现拼共享内路径给探测用。
+          String pk = String(netShareCurPath());
+          if(!pk.endsWith("/")) pk += "/";
+          pk += netShareEntryName(idx);
+          head = mediaHeadAsync(pk.c_str(), size, headPending);
+        }
+      }
+      path = String(netShareCurPath());
+      if(!path.endsWith("/")) path += "/";
+      path += netShareEntryName(idx);
+      type = folder ? "文件夹" : "音频文件";
+      fromBrowser = true;
+    }
+    else if(kind == 1) { name = "..（上级目录）"; type = "上级目录"; fromBrowser = true; }
+    else if(kind == 2) { name = "上一页"; type = "翻页"; fromBrowser = true; }
+    else if(kind == 3) { name = "下一页"; type = "翻页"; fromBrowser = true; }
+    if(fromBrowser)
+    {
+      source = (netShareActiveBackend() == NETSHARE_DAV) ? "WebDAV" : "Samba";
+      dir = netShareCurPath();
+      server = (netShareActiveBackend() == NETSHARE_DAV)
+                 ? String(netShareDavUrl())
+                 : (String(netShareSmbHost()) + " / " + netShareSmbShare());
+    }
+  }
+
+  // R163：Subsonic 曲目列表 / 播客节目列表里打开属性页时，跟随光标那一条，
+  // 不再落到「文件：无」。
+  bool fromSubList = false, fromPodList = false;
+  int podItem = -1;
+  if(!fromBrowser && subsonicUi && subsonicLevel == 1 &&
+     subsonicCursor >= 0 && subsonicCursor < subsonicTrackCount())
+  {
+    name = subsonicTrackTitle(subsonicCursor);
+    type = "音乐曲目";
+    source = "Subsonic";
+    char host[96];
+    snprintf(host, sizeof(host), "%s:%d%s", subsonicHost(), subsonicPort(),
+             subsonicPath());
+    server = host;
+    fromSubList = true;
+  }
+  if(!fromBrowser && !fromSubList && podcastUi && podcastLevel == 1 &&
+     podcastEpisodeRowKind(podcastCursor, &podItem) == 0 && podItem >= 0)
+  {
+    name = podcastTitle(podItem);
+    type = "播客节目";
+    source = "播客";
+    server = podcastFeedUrl();
+    fromPodList = true;
+  }
+
+  if(!fromBrowser && !fromSubList && !fromPodList && station >= 0)
+  {
+    name = netRadioName(station);
+    source = "网络电台";
+    server = "网络电台";
+    type = "网络电台";
+  }
+  else if(!fromBrowser && !fromSubList && !fromPodList && playingFile)
+  {
+    name = netRadioFileLabel();
+    size = netRadioFileSize();
+    path = netRadioFilePath();
+    type = (fileOwner == NETRADIO_OWNER_PODCAST) ? "播客节目"
+         : (fileOwner == NETRADIO_OWNER_SUBSONIC) ? "音乐曲目" : "音频文件";
+    if(fileOwner == NETRADIO_OWNER_PODCAST)
+    {
+      source = "播客";
+      server = podcastFeedUrl();
+    }
+    else if(fileOwner == NETRADIO_OWNER_SUBSONIC)
+    {
+      char host[96];
+      snprintf(host, sizeof(host), "%s:%d%s", subsonicHost(), subsonicPort(),
+               subsonicPath());
+      server = host;
+      source = "Subsonic";
+    }
+    else if(netShareActiveBackend() == NETSHARE_DAV)
+    {
+      source = "WebDAV";
+      server = netShareDavUrl();
+    }
+    else
+    {
+      source = "Samba";
+      server = String(netShareSmbHost()) + " / " + netShareSmbShare();
+    }
+    if(fileOwner == NETRADIO_OWNER_SHARE) dir = netShareQueueDir();
+  }
+  if(!name.length()) name = "无";
+
+  // One string per property: a value that is too long wraps onto the next
+  // line instead of leaving the box, and the knob scrolls through the list.
+  // Everything the firmware can query is listed; values the decoder does not
+  // know yet print "—" so the list keeps a stable shape.
+  char buf[96];
+  String items[40];
+  int n = 0;
+  items[n++] = String("文件：") + name;
+  items[n++] = String("类型：") + type;
+  items[n++] = String("来源：") + source;
+  if(server.length()) items[n++] = String("服务器：") + server;
+
+  // 这一项在它所在列表里的位置：电台序号、Subsonic 歌单、播客订阅。
+  if(station >= 0)
+  {
+    snprintf(buf, sizeof(buf), "电台：第 %d/%d 台", station + 1,
+             netRadioCount());
+    items[n++] = String(buf);
+  }
+  if(fileOwner == NETRADIO_OWNER_SUBSONIC && subsonicPlaylist >= 0 &&
+     subsonicPlaylist < subsonicPlaylistCount())
+    items[n++] = String("歌单：") + subsonicPlaylistName(subsonicPlaylist);
+  if(fileOwner == NETRADIO_OWNER_PODCAST)
+  {
+    const int feed = podcastPlayingFeed();
+    if(feed >= 0 && feed < podcastFeedCount())
+      items[n++] = String("订阅：") + podcastFeedName(feed);
+  }
+  // R163：浏览时补上「在哪个歌单/订阅的第几首（集）」。
+  if(fromSubList)
+  {
+    if(subsonicPlaylist >= 0 && subsonicPlaylist < subsonicPlaylistCount())
+      items[n++] = String("歌单：") + subsonicPlaylistName(subsonicPlaylist);
+    snprintf(buf, sizeof(buf), "曲目：第 %d/%d 曲", subsonicCursor + 1,
+             subsonicTrackCount());
+    items[n++] = String(buf);
+  }
+  if(fromPodList)
+  {
+    const int feed = podcastFeedIndex();
+    if(feed >= 0 && feed < podcastFeedCount())
+      items[n++] = String("订阅：") + podcastFeedName(feed);
+    snprintf(buf, sizeof(buf), "节目：第 %d/%d 集", podItem + 1, podcastCount());
+    items[n++] = String(buf);
+  }
+
+  if(path.length()) items[n++] = String("路径：") + path;
+  if(dir.length() && strcmp(dir.c_str(), "/") != 0)
+    items[n++] = String("目录：") + dir;
+  if(size) items[n++] = String("大小：") + formatSize(size);
+
+  const char *codec = netRadioCodecName();
+  if(codec && *codec)
+  {
+    char code[16];
+    strlcpy(code, codec, sizeof(code));
+    for(char *p = code; *p; p++)
+      if(*p >= 'a' && *p <= 'z') *p = *p - 'a' + 'A';
+    snprintf(buf, sizeof(buf), "格式：%s", code);
+    items[n++] = String(buf);
+  }
+  else if(!folder && name.lastIndexOf('.') > 0)
+  {
+    // Not playing: the extension is all the browser knows about the codec.
+    String ext = name.substring(name.lastIndexOf('.') + 1);
+    ext.toUpperCase();
+    snprintf(buf, sizeof(buf), "格式：%s", ext.c_str());
+    items[n++] = String(buf);
+  }
+  // HE-AAC: the decoder now initialises SBR/PS from the real ASC, so this is
+  // informational only.
+  if(netRadioHeAac())
+    items[n++] = String("编码：HE-AAC(SBR/PS)");
+
+  // Bitrate / audio parameters come from the decoder: "—" until it starts.
+  const uint32_t showKbps = netRadioBitRate() ? netRadioBitRate()
+                                              : (head.kbps ? head.kbps * 1000UL : 0);
+  if(showKbps)
+    snprintf(buf, sizeof(buf), "码率：%lukbps", (unsigned long)(showKbps / 1000));
+  else if(headPending)
+    strlcpy(buf, "码率：读取中…", sizeof(buf));
+  else
+    strlcpy(buf, "码率：—", sizeof(buf));
+  items[n++] = String(buf);
+
+  const uint32_t rate = netRadioSampleRate() ? netRadioSampleRate() : head.rate;
+  if(rate)
+  {
+    const uint8_t ch = netRadioChannels() ? netRadioChannels() : head.ch;
+    const uint8_t bits = netRadioBitsPerSample() ? netRadioBitsPerSample() : head.bits;
+    if(bits)
+      snprintf(buf, sizeof(buf), "音频：%.1fkHz %s %ubit", rate / 1000.0,
+               ch == 1 ? "单声道" : (ch == 2 ? "立体声" : ""), (unsigned)bits);
+    else
+      snprintf(buf, sizeof(buf), "音频：%.1fkHz %s", rate / 1000.0,
+               ch == 1 ? "单声道" : (ch == 2 ? "立体声" : ""));
+    items[n++] = String(buf);
+  }
+  else
+    items[n++] = String(headPending ? "音频：读取中…" : "音频：—");
+
+  char elapsed[16];
+  formatTime(elapsed, sizeof(elapsed), netRadioElapsed());
+  uint32_t duration = netRadioDuration();
+  if(!duration) duration = head.secs;
+  // 播客订阅里本来就带每集时长，流还没报出来时先用它。
+  if(!duration && fileOwner == NETRADIO_OWNER_PODCAST && podcastPlaying() >= 0)
+    duration = podcastDuration(podcastPlaying());
+  if(duration)
+  {
+    char total[16];
+    formatTime(total, sizeof(total), duration);
+    snprintf(buf, sizeof(buf), "时长：%s", total);
+    items[n++] = String(buf);
+    const uint32_t cur = netRadioElapsed();
+    snprintf(buf, sizeof(buf), "位置：%s (%u%%)", elapsed,
+             (unsigned)(cur > duration ? 100 : cur * 100 / duration));
+    items[n++] = String(buf);
+  }
+  else
+  {
+    items[n++] = String(headPending ? "时长：读取中…" : "时长：—");
+    if(playing)
+    {
+      snprintf(buf, sizeof(buf), "位置：%s（流媒体）", elapsed);
+      items[n++] = String(buf);
+    }
+    else
+      items[n++] = String("位置：—");
+  }
+
+  // 播放队列里的位置：Subsonic 曲目 / 共享文件夹 / 播客订阅。
+  if(fileOwner == NETRADIO_OWNER_SUBSONIC && subsonicPlayingTrack() >= 0)
+  {
+    snprintf(buf, sizeof(buf), "队列：第 %d/%d 曲",
+             subsonicPlayingTrack() + 1, subsonicTrackCount());
+    items[n++] = String(buf);
+  }
+  else if(playingFile && fileOwner == NETRADIO_OWNER_SHARE && netShareQueuePos() >= 0)
+  {
+    snprintf(buf, sizeof(buf), "队列：第 %d/%d 曲", netShareQueuePos() + 1,
+             netShareQueueCount());
+    items[n++] = String(buf);
+  }
+  else if(fileOwner == NETRADIO_OWNER_PODCAST && podcastPlaying() >= 0 &&
+          podcastPlayingFeed() >= 0 &&
+          podcastFeedItemCount(podcastPlayingFeed()) > 0)
+  {
+    snprintf(buf, sizeof(buf), "队列：第 %d/%d 集", podcastPlaying() + 1,
+             podcastFeedItemCount(podcastPlayingFeed()));
+    items[n++] = String(buf);
+  }
+  else
+    items[n++] = String("队列：—");
+
+  // Paging position of the file browser (only while it is open).
+  if(shareUi && netShareActiveBackend() && netShareEntryCount() > 0)
+  {
+    const int pages =
+      (netShareEntryCount() + SHARE_PAGE_SIZE - 1) / SHARE_PAGE_SIZE;
+    snprintf(buf, sizeof(buf), "页码：第 %d/%d 页", sharePage + 1, pages);
+    items[n++] = String(buf);
+    int eidx = -1;
+    if(shareRowKind(shareCursor, &eidx) == 0 && eidx >= 0)
+    {
+      snprintf(buf, sizeof(buf), "本页：第 %d/%d 项",
+               eidx - sharePage * SHARE_PAGE_SIZE + 1, sharePageItems());
+      items[n++] = String(buf);
+    }
+    snprintf(buf, sizeof(buf), "总数：%d 项", netShareEntryCount());
+    items[n++] = String(buf);
+  }
+
+  // 播放器状态：音量、循环模式、播放状态（这几项你确认要保留）。
+  snprintf(buf, sizeof(buf), "音量：%d", netRadioVolume());
+  items[n++] = String(buf);
+  items[n++] = String("循环：") + netShareLoopName();
+
+  const char *state = "未播放";
+  if(playing) state = netRadioPaused() ? "已暂停" : "播放中";
+  items[n++] = String("状态：") + state;
+
+  // 文件属性：文件/流本身的信息 + 队列位置、浏览页码、播放器状态（音量/
+  // 循环/播放状态）。WiFi、IP、MAC、固件、CPU、内存、电池这些设备信息不放
+  // 在这里，统一去「系统信息」页看。
+  //
+  // Scroll window: the knob moves fileInfoTop (clamped in doNetPlay).
+  fileInfoCount = n;
+  if(fileInfoTop >= n) fileInfoTop = n > 0 ? n - 1 : 0;
+  if(fileInfoTop < 0) fileInfoTop = 0;
+
+  spr.setTextColor(TH.text, TH.menu_bg);
+  int lines = 0;
+  for(int i = fileInfoTop; i < n && lines < maxLines; i++)
+    lines += drawTextWrapped(String("- ") + items[i], x + 1,
+                             PANE_Y + 28 + lines * lineH,
+                             maxW - 4, lineH, maxLines - lines);
+
+  char foot[48];
+  snprintf(foot, sizeof(foot), "%d/%d  旋转翻看  点击关闭",
+           fileInfoTop + 1, n);
+  spr.setTextDatum(TL_DATUM);
+  spr.setTextColor(NET_HINT, TH.menu_bg);
+  spr.drawString(foot, x, PANE_Y + 150, FONT_SMALL);
+}
+
+// __DATE__ is the compiler's "Nov 21 2026"; show it as 2026-11-21, the same
+// way as the clock. Parsed once, the result is cached.
+static const char *buildDateText()
+{
+  static char text[12] = {0};
+  if(!text[0])
+  {
+    static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    const char *d = __DATE__;
+    int mon = 1;
+    for(int i = 0; i < 12; i++)
+      if(!strncmp(d, months + i * 3, 3)) { mon = i + 1; break; }
+    snprintf(text, sizeof(text), "%04d-%02d-%02d",
+             atoi(d + 7), mon, atoi(d + 4));
+  }
+  return(text);
+}
+
+// 系统信息: a live readout of the chip, memory, flash, network, audio path and
+// the 网络播放 settings. The main loop redraws it while it is on screen; the
+// knob scrolls, a click closes it.
+static void drawNetSystemInfo()
+{
+  drawNetPane("系统信息");
+
+  const int lineH    = 16;
+  // Seven rows end at PANE_Y + 142; the footer is at PANE_Y + 150, so eight
+  // rows would overlap it.
+  const int maxLines = 7;
+  const int x        = PANE_X + 10;
+  const int maxW     = PANE_W - 20;
+
+  String items[40];
+  int n = 0;
+  char buf[96];
+
+  snprintf(buf, sizeof(buf), "固件：%s", VER_NAME);
+  items[n++] = String(buf);
+  snprintf(buf, sizeof(buf), "构建：%s %s", buildDateText(), __TIME__);
+  items[n++] = String(buf);
+  snprintf(buf, sizeof(buf), "IDF：%s", esp_get_idf_version());
+  items[n++] = String(buf);
+
+  snprintf(buf, sizeof(buf), "芯片：%s r%u %u核", ESP.getChipModel(),
+           (unsigned)ESP.getChipRevision(), (unsigned)ESP.getChipCores());
+  items[n++] = String(buf);
+  snprintf(buf, sizeof(buf), "CPU：%uMHz  温度 %.1fC",
+           (unsigned)getCpuFrequencyMhz(), temperatureRead());
+  items[n++] = String(buf);
+
+  snprintf(buf, sizeof(buf), "堆空闲：%uKB（最低%uKB）",
+           (unsigned)(ESP.getFreeHeap() / 1024),
+           (unsigned)(ESP.getMinFreeHeap() / 1024));
+  items[n++] = String(buf);
+  snprintf(buf, sizeof(buf), "堆总/最大块：%u/%uKB",
+           (unsigned)(ESP.getHeapSize() / 1024),
+           (unsigned)(ESP.getMaxAllocHeap() / 1024));
+  items[n++] = String(buf);
+  snprintf(buf, sizeof(buf), "PSRAM：%u/%uKB（最低%uKB）",
+           (unsigned)(ESP.getFreePsram() / 1024),
+           (unsigned)(ESP.getPsramSize() / 1024),
+           (unsigned)(ESP.getMinFreePsram() / 1024));
+  items[n++] = String(buf);
+  snprintf(buf, sizeof(buf), "PSRAM最大块：%uKB",
+           (unsigned)(ESP.getMaxAllocPsram() / 1024));
+  items[n++] = String(buf);
+
+  snprintf(buf, sizeof(buf), "Flash：%uMB @%uMHz",
+           (unsigned)(ESP.getFlashChipSize() / (1024 * 1024)),
+           (unsigned)(ESP.getFlashChipSpeed() / 1000000));
+  items[n++] = String(buf);
+  snprintf(buf, sizeof(buf), "LittleFS：%u/%uKB",
+           (unsigned)(LittleFS.usedBytes() / 1024),
+           (unsigned)(LittleFS.totalBytes() / 1024));
+  items[n++] = String(buf);
+
+  {
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    snprintf(buf, sizeof(buf), "启动分区：%s", running ? running->label : "—");
+    items[n++] = String(buf);
+  }
+
+  const uint32_t up = millis() / 1000;
+  snprintf(buf, sizeof(buf), "运行：%luh%02lum%02lus",
+           (unsigned long)(up / 3600), (unsigned long)((up / 60) % 60),
+           (unsigned long)(up % 60));
+  items[n++] = String(buf);
+  items[n++] = String("复位：") + resetReasonText();
+
+  {
+    const int offMin = utcOffsets[utcOffsetIdx].offset * 15;
+    if(clockAvailable())
+    {
+      time_t now = time(NULL) + (time_t)offMin * 60;
+      struct tm fields;
+      gmtime_r(&now, &fields);
+      snprintf(buf, sizeof(buf), "日期：%04d-%02d-%02d",
+               fields.tm_year + 1900, fields.tm_mon + 1, fields.tm_mday);
+      items[n++] = String(buf);
+      snprintf(buf, sizeof(buf), "时间：%02d:%02d:%02d",
+               fields.tm_hour, fields.tm_min, fields.tm_sec);
+      items[n++] = String(buf);
+    }
+    else
+    {
+      items[n++] = String("日期：未设置");
+      items[n++] = String("时间：--:--:--");
+    }
+
+    // 时区按中国人习惯写：UTC+8，半小时时区写 UTC+5:30 / UTC-3:30。
+    if(offMin % 60 == 0)
+      snprintf(buf, sizeof(buf), "对时：%s  时区 UTC%+d",
+               ntpIsAvailable() ? "NTP" : "未同步", offMin / 60);
+    else
+    {
+      int hours = offMin / 60;
+      int minutes = offMin % 60;
+      if(hours < 0) hours = -hours;
+      if(minutes < 0) minutes = -minutes;
+      snprintf(buf, sizeof(buf), "对时：%s  时区 UTC%c%d:%02d",
+               ntpIsAvailable() ? "NTP" : "未同步",
+               offMin < 0 ? '-' : '+', hours, minutes);
+    }
+    items[n++] = String(buf);
+  }
+
+  if(WiFi.status() == WL_CONNECTED)
+  {
+    snprintf(buf, sizeof(buf), "WiFi：%s", WiFi.SSID().c_str());
+    items[n++] = String(buf);
+    snprintf(buf, sizeof(buf), "IP：%s", WiFi.localIP().toString().c_str());
+    items[n++] = String(buf);
+    snprintf(buf, sizeof(buf), "信号：%ddBm 信道%u", WiFi.RSSI(),
+             (unsigned)WiFi.channel());
+    items[n++] = String(buf);
+    snprintf(buf, sizeof(buf), "网关：%s  DNS：%s",
+             WiFi.gatewayIP().toString().c_str(),
+             WiFi.dnsIP().toString().c_str());
+    items[n++] = String(buf);
+    snprintf(buf, sizeof(buf), "BSSID：%s", WiFi.BSSIDstr().c_str());
+    items[n++] = String(buf);
+    snprintf(buf, sizeof(buf), "发射功率：%.1fdBm", WiFi.getTxPower() / 4.0f);
+    items[n++] = String(buf);
+  }
+  else if(WiFi.getMode() == WIFI_MODE_AP || WiFi.getMode() == WIFI_MODE_APSTA)
+  {
+    snprintf(buf, sizeof(buf), "热点：%u 个客户端",
+             (unsigned)WiFi.softAPgetStationNum());
+    items[n++] = String(buf);
+  }
+  else
+    items[n++] = String("WiFi：关闭");
+
+  items[n++] = String("MAC：") + getMACAddress();
+
+  const int pct = batteryPercent();
+  if(pct >= 0)
+    snprintf(buf, sizeof(buf), "电池：%.2fV %d%%%s", batteryVoltage(), pct,
+             batteryCharging() ? " 充电" : "");
+  else
+    snprintf(buf, sizeof(buf), "电池：%.2fV", batteryVoltage());
+  items[n++] = String(buf);
+
+  if(netRadioState() != NETRADIO_IDLE)
+  {
+    const char *codec = netRadioCodecName();
+    snprintf(buf, sizeof(buf), "解码：%s %lukbps",
+             (codec && codec[0]) ? codec : "—",
+             (unsigned long)(netRadioBitRate() / 1000));
+    items[n++] = String(buf);
+    snprintf(buf, sizeof(buf), "采样：%luHz %u声道",
+             (unsigned long)netRadioSampleRate(), (unsigned)netRadioChannels());
+    items[n++] = String(buf);
+    snprintf(buf, sizeof(buf), "解码失败：%lu 次",
+             (unsigned long)netRadioErrorCount());
+    items[n++] = String(buf);
+    snprintf(buf, sizeof(buf), "音频栈余量：%lu 字",
+             (unsigned long)netRadioTaskStack());
+    items[n++] = String(buf);
+  }
+  else
+    items[n++] = String("解码：未播放");
+
+  {
+    int bclk, lrc, dout;
+    netRadioPins(bclk, lrc, dout);
+    snprintf(buf, sizeof(buf), "I2S：BCLK%d LRC%d DIN%d", bclk, lrc, dout);
+    items[n++] = String(buf);
+  }
+
+  snprintf(buf, sizeof(buf), "亮度：%u / 网络%u", (unsigned)currentBrt,
+           (unsigned)(netBrightness ? netBrightness : currentBrt));
+  items[n++] = String(buf);
+  snprintf(buf, sizeof(buf), "熄屏：%us  休眠：%u分",
+           (unsigned)netBlankSec, (unsigned)netSleepMin);
+  items[n++] = String(buf);
+  snprintf(buf, sizeof(buf), "音量：%d  循环：%s", netRadioVolume(),
+           netShareLoopName());
+  items[n++] = String(buf);
+  snprintf(buf, sizeof(buf), "错误日志：%d 条（运行日志）", sysLogCount());
+  items[n++] = String(buf);
+
+  sysInfoCount = n;
+  if(sysInfoTop >= n) sysInfoTop = n > 0 ? n - 1 : 0;
+  if(sysInfoTop < 0) sysInfoTop = 0;
+
+  spr.setTextColor(TH.text, TH.menu_bg);
+  int lines = 0;
+  for(int i = sysInfoTop; i < n && lines < maxLines; i++)
+    lines += drawTextWrapped(String("- ") + items[i], x + 1,
+                             PANE_Y + 28 + lines * lineH,
+                             maxW - 4, lineH, maxLines - lines);
+
+  char foot[48];
+  snprintf(foot, sizeof(foot), "%d/%d  旋转翻看  点击关闭",
+           sysInfoTop + 1, n);
+  spr.setTextDatum(TL_DATUM);
+  spr.setTextColor(NET_HINT, TH.menu_bg);
+  spr.drawString(foot, x, PANE_Y + 150, FONT_SMALL);
+}
+
+// 运行日志: the last errors / failures, newest first. Rotating the knob walks
+// the list, a click closes it. The buffer lives in PSRAM and is cleared by a
+// reboot (the reset reason is shown on the 系统信息 page).
+static void drawNetSysLog()
+{
+  drawNetPane("运行日志");
+
+  const int lineH    = 16;
+  // Seven rows: the footer sits at PANE_Y + 150 and an eighth row would
+  // overlap it (visible as soon as a log entry wrapped onto a second line).
+  const int maxLines = 7;
+  const int x        = PANE_X + 10;
+  const int maxW     = PANE_W - 20;
+
+  const int total = sysLogCount();
+  if(logTop >= total) logTop = total > 0 ? total - 1 : 0;
+  if(logTop < 0) logTop = 0;
+
+  spr.setTextColor(TH.text, TH.menu_bg);
+  if(total <= 0)
+    spr.drawString("还没有错误记录", x, PANE_Y + 40, FONT_SMALL);
+  else
+  {
+    int lines = 0;
+    for(int i = logTop; i < total && lines < maxLines; i++)
+      lines += drawTextWrapped(String("- ") + String(sysLogLine(i)), x + 1,
+                               PANE_Y + 28 + lines * lineH,
+                               maxW - 4, lineH, maxLines - lines);
+  }
+
+  char foot[48];
+  snprintf(foot, sizeof(foot), "%d/%d  旋转翻看  点击关闭",
+           total > 0 ? logTop + 1 : 0, total);
+  spr.setTextDatum(TL_DATUM);
+  spr.setTextColor(NET_HINT, TH.menu_bg);
+  spr.drawString(foot, x, PANE_Y + 150, FONT_SMALL);
+}
+
+// 播放失败: full details of the file that could not be played, laid out on one
+// page so it can be photographed for a bug report. Opened by the desktop when
+// NetRadio reports a failure; any click closes it (clickNetPlay).
+static void drawNetFailInfo()
+{
+  const int x = 8, y = 2, w = 304, h = 166;
+
+  spr.fillRoundRect(x, y, w, h, 4, TH.menu_bg);
+  spr.drawRoundRect(x, y, w, h, 4, netBorder());
+  spr.setTextDatum(TC_DATUM);
+  spr.setTextColor(NET_HINT, TH.menu_bg);
+  spr.drawString("播放失败", x + w / 2, y + 4, FONT_SMALL);
+  spr.drawFastHLine(x + 4, y + 22, w - 8, netBorder());
+
+  String items[6];
+  int n = 0;
+  items[n++] = String("文件：") +
+               (netRadioFailName()[0] ? netRadioFailName() : "未知");
+  items[n++] = String("来源：") +
+               (netRadioFailSource()[0] ? netRadioFailSource() : "—");
+  const uint32_t size = netRadioFailSize();
+  items[n++] = String("大小：") + (size ? formatSize(size) : String("未知"));
+  items[n++] = String("路径：") +
+               (netRadioFailPath()[0] ? netRadioFailPath() : "—");
+  items[n++] = String("原因：") +
+               (netRadioFailReason()[0] ? netRadioFailReason() : "未知");
+
+  const int lineH = 16;
+  const int maxLines = 7;
+  spr.setTextColor(NET_HINT, TH.menu_bg);
+  int lines = 0;
+  for(int i = 0; i < n && lines < maxLines; i++)
+    lines += drawTextWrapped(String("- ") + items[i], x + 13,
+                             y + 28 + lines * lineH,
+                             w - 26, lineH, maxLines - lines);
+
+  spr.setTextDatum(TL_DATUM);
+  spr.setTextColor(NET_HINT, TH.menu_bg);
+  spr.drawString("点击编码器关闭", x + 12, y + 150, FONT_SMALL);
+}
+
+//
+// Samba/WebDAV file browser, drawn in the desktop's right pane (NetShare).
+// Rotation walks the list, a click enters a directory or plays a file, the
+// implicit ".." row goes up one level, a 0.4 s hold release
+// goes back.
+//
+// 画列表期间持锁：后台换表会释放旧条目的名字指针，不持锁会偶发 panic，
+// 表现就是「进 WebDAV 目录崩一次、重启后又正常」（R93）。
+struct NetEntriesGuard
+{
+  NetEntriesGuard() { netShareLock(); }
+  ~NetEntriesGuard() { netShareUnlock(); }
+};
+
+// R139：三个协议进入浏览后，标题用「分组名（连接名）/目录或歌单」，不再写
+// 协议名（WebDAV 浏览）。没选过连接（比如网页直接配的旧单份配置）时返回空串，
+// 由调用方退回协议名。
+static String ncActiveName(int kind)
+{
+  const int n = ncCount(kind);
+  const int i = ncActive(kind);
+  if(n > 0 && i >= 0 && i < n) return(String(ncName(kind, i)));
+  return(String(""));
+}
+
+static void drawNetSharePane()
+{
+  NetEntriesGuard lockEntries;
+  const bool smb = (netShareActiveBackend() == NETSHARE_SMB);
+
+  // 标题：分组名 + 当前目录；列表被回收时不画残留路径（R54）。
+  {
+    String title = ncActiveName(smb ? NC_KIND_SMB : NC_KIND_DAV);
+    if(!title.length()) title = smb ? "Samba" : "WebDAV";
+    if(netShareListValid())
+    {
+      String p = String(netShareCurPath());
+      if(p.length() > 1 && p.endsWith("/")) p.remove(p.length() - 1);
+      if(smb)
+      {
+        // SMB 的 curPath 是相对共享目录的，把共享名补进标题。
+        title += "/";
+        title += netShareSmbShare();
+        if(p != "/") title += p;
+      }
+      else if(p.length() > 1)
+        title += p;
+      else
+      {
+        // WebDAV 根目录：用地址最后一段当文件夹名（…/mp3/ → /mp3）。
+        String u = String(netShareDavUrl());
+        while(u.endsWith("/")) u.remove(u.length() - 1);
+        const int slash = u.lastIndexOf('/');
+        String last = (slash >= 0) ? u.substring(slash) : String("");
+        if(last.length() > 1) title += last;
+        else title += "/";
+      }
+    }
+    drawNetPane(fitText(title, PANE_W - 40, FONT_SMALL).c_str());
+  }
+
+  // 后台任务正在重写 entries/curPath:只画提示,绝不并发读取列表。
+  if(shareLoading)
+  {
+    paneText("读取中…", paneRows[2], TH.menu_item);
+    return;
+  }
+
+  // Keep the page and the cursor inside the listing (the directory may have
+  // been reopened since they were set).
+  const int pages =
+    (netShareEntryCount() + SHARE_PAGE_SIZE - 1) / SHARE_PAGE_SIZE;
+  if(pages <= 0) sharePage = 0;
+  else if(sharePage >= pages) sharePage = pages - 1;
+
+  const int rows = shareRowCount();
+  if(rows <= 0) shareCursor = 0;
+  else if(shareCursor >= rows) shareCursor = rows - 1;
+
+  // 诊断：每次列表内容变化只记一行，崩溃在“界面列表”之后时用它定位。
+  {
+    static uint32_t drawnSerial = 0xFFFFFFFFu;
+    const uint32_t s = netShareSerial();
+    if(s != drawnSerial)
+    {
+      drawnSerial = s;
+      sysLog("dbg", "画列表 行%d 项%d", rows, netShareEntryCount());
+    }
+  }
+
+  // Current share path is already part of the title above (R139).
+
+  if(rows == 0)
+  {
+    // 「载入过但为空」和「列表已被回收」是两回事，别都写成目录为空。
+    paneText(netShareListValid() ? "目录为空" : "未打开目录",
+             paneRows[1], TH.menu_item);
+    return;
+  }
+
+  // Seven-row window around the cursor, no wrap-around.
+  int first = shareCursor - 3;
+  if(first < 0) first = 0;
+  if(first + 7 > rows) first = (rows > 7) ? rows - 7 : 0;
+
+  // 正在播放的共享文件（已转为浏览路径形式），每帧只算一次。
+  const String playingPath(netSharePlayingPath());
+
+  for(int i = 0; i < 7 && first + i < rows; i++)
+  {
+    const int idx = first + i;
+    const int y = paneRows[i];
+    const bool selected = (idx == shareCursor);
+    int entry = -1;
+    const int kind = shareRowKind(idx, &entry);
+
+    if(selected)
+      spr.fillRect(PANE_X + 3, y - 2, PANE_W - 6, 16, TH.menu_hl_bg);
+
+    char label[96];
+    if(kind == 1) strlcpy(label, "..", sizeof(label));
+    else if(kind == 2)
+      strlcpy(label, shareHasPrevPage() ? "上一页（继续旋转）"
+                                        : "上一页（转到最后）",
+              sizeof(label));
+    else if(kind == 3)
+      strlcpy(label, shareHasNextPage() ? "下一页（继续旋转）"
+                                        : "下一页（转到最前）",
+              sizeof(label));
+    else snprintf(label, sizeof(label), "%s%s", netShareEntryName(entry),
+                  netShareEntryIsDir(entry) ? "/" : "");
+
+    // 正在播放：文件本身和它所在的文件夹显示绿色。
+    bool onAir = false;
+    if(kind == 0 && entry >= 0 && playingPath.length())
+    {
+      String full = String(netShareCurPath());
+      if(!full.endsWith("/")) full += "/";
+      full += netShareEntryName(entry);
+      if(netShareEntryIsDir(entry))
+        onAir = playingPath.startsWith(full + "/");
+      else
+        onAir = (playingPath == full);
+    }
+
+    // Only the selected row scrolls; the others are truncated (CPU friendly).
+    // 文件夹行和文件行都左对齐（和 Subsonic 曲目列表一致）；播放三角占左端
+    // PANE_X+6..13，正文从 +16 起，避免色块压住首字。
+    const bool tri = (onAir && entry >= 0 && !netShareEntryIsDir(entry));
+    paneMarquee(String(label), y, tri ? PANE_W - 30 : PANE_W - 18,
+                selected ? TH.text
+                         : (onAir ? NET_ROW_GREEN
+                                  : (kind >= 2 ? NET_HINT : TH.freq_hl_sel)),
+                selected ? TH.menu_hl_bg : TH.menu_bg, selected,
+                tri ? PANE_X + 16 : PANE_X + 8);
+
+    // Playing marker: shown as well when the row is selected (its text then
+    // uses the normal colour), so the item on air is still recognisable.
+    if(tri)
+      spr.fillTriangle(PANE_X + 6, y + 3, PANE_X + 6, y + 13, PANE_X + 13,
+                       y + 8, NET_ROW_GREEN);
+  }
+
+  drawNetScrollBar(PANE_X + PANE_W - 6, 42, 112, first, 7, rows);
+}
+
+//
+// 播客 first level: the subscriptions (groups). selectable=false is the
+// desktop preview, where the knob still walks the source column.
+//
+static void drawPodcastFeedList(bool selectable)
+{
+  const int total = podcastFeedCount();
+  drawNetPane("播客");
+
+  char pg[24];
+  snprintf(pg, sizeof(pg), "%d 个订阅", total);
+  spr.setTextDatum(TR_DATUM);
+  spr.setTextColor(TH.menu_item, TH.menu_bg);
+  spr.drawString(pg, PANE_X + PANE_W - 26, PANE_Y + 4, FONT_SMALL);
+
+  if(total == 0)
+  {
+    paneText("没有订阅", paneRows[3], NET_HINT);
+    paneText("在网页 /netradio 添加 组名,URL", paneRows[4], NET_HINT);
+    return;
+  }
+
+  if(podcastCursor < 0) podcastCursor = 0;
+  if(podcastCursor >= total) podcastCursor = total - 1;
+
+  int first = podcastCursor - 3;
+  if(first < 0) first = 0;
+  if(first + 7 > total) first = (total > 7) ? total - 7 : 0;
+
+  // Ask the background prober for the counts of the rows on this page. Only
+  // when the pane is actually open (not the desktop preview), so glancing at
+  // the desktop never starts downloads.
+  if(selectable)
+  {
+    int want[7];
+    int cnt = 0;
+    for(int i = 0; i < 7 && first + i < total; i++)
+      if(podcastFeedItemCount(first + i) == -1) want[cnt++] = first + i;
+    podcastRequestCounts(want, cnt);
+  }
+
+  for(int i = 0; i < 7 && first + i < total; i++)
+  {
+    const int idx = first + i;
+    const int y = paneRows[i];
+    const bool sel = selectable && (idx == podcastCursor);
+    if(sel)
+      spr.fillRect(PANE_X + 3, y - 2, PANE_W - 6, 16, TH.menu_hl_bg);
+
+    // "N集" once known, 读取中… while the background probe downloads it, a
+    // retry counter while it fails and retries, 网络或连接不正常 after five
+    // failures (no more retries this uptime).
+    char label[96];
+    const int items = podcastFeedItemCount(idx);
+    const int fails = podcastFeedCountFails(idx);
+    if(items >= 0)
+      snprintf(label, sizeof(label), "%s  %d集", podcastFeedName(idx), items);
+    else if(items == -2)
+      snprintf(label, sizeof(label), "%s  网络或连接不正常", podcastFeedName(idx));
+    else if(podcastFeedCountPending(idx) && fails > 0)
+      snprintf(label, sizeof(label), "%s  读取中…（重试 %d/%d）",
+               podcastFeedName(idx), fails, PODCAST_COUNT_RETRIES);
+    else if(podcastFeedCountPending(idx))
+      snprintf(label, sizeof(label), "%s  读取中…", podcastFeedName(idx));
+    else
+      snprintf(label, sizeof(label), "%s  未读取", podcastFeedName(idx));
+
+    // The subscription that is streaming right now is green, the same way the
+    // left source column marks the source in use.
+    const bool onAir = (netRadioState() == NETRADIO_PLAYING) &&
+                       (netRadioFileOwner() == NETRADIO_OWNER_PODCAST) &&
+                       (podcastPlayingFeed() == idx);
+    paneMarquee(String(label), y, PANE_W - 16,
+                sel ? TH.text : (onAir ? NET_ROW_GREEN : TH.freq_hl_sel),
+                sel ? TH.menu_hl_bg : TH.menu_bg, sel);
+  }
+
+  drawNetScrollBar(PANE_X + PANE_W - 6, 42, 112, first, 7, total);
+}
+
+//
+// 播客: a 100-episode page from the selected RSS feed. The 上一页 / 下一页 rows
+// sit above and below the episodes and wrap around, the same as the browser.
+//
+static void drawPodcastPane()
+{
+  if(podcastLevel == 0)
+  {
+    drawPodcastFeedList(true);
+    return;
+  }
+
+  const int total = podcastCount();
+  const int pages = (total + PODCAST_PAGE_SIZE - 1) / PODCAST_PAGE_SIZE;
+  if(pages <= 0) podcastPage = 0;
+  else if(podcastPage >= pages) podcastPage = pages - 1;
+
+  const int rows = podcastEpisodeRowCount();
+  if(rows <= 0) podcastCursor = 0;
+  else if(podcastCursor >= rows) podcastCursor = rows - 1;
+  if(podcastCursor < 0) podcastCursor = 0;
+
+  // R143：列表页只显示自己的标题。播放状态条（编码/码率/信号/音量）属于
+  // 播放器页，之前这里在播放时把它顶上来，会把“播客”标题挤掉。
+  drawNetPane("播客");
+
+  char pg[16];
+  snprintf(pg, sizeof(pg), "%d/%d", podcastPage + 1, pages > 0 ? pages : 1);
+  spr.setTextDatum(TR_DATUM);
+  spr.setTextColor(TH.menu_item, TH.menu_bg);
+  spr.drawString(pg, PANE_X + PANE_W - 26, PANE_Y + 4, FONT_SMALL);
+
+  if(total == 0)
+  {
+    paneText("没有节目，点按重新拉取", paneRows[3], NET_HINT);
+    return;
+  }
+
+  int first = podcastCursor - 3;
+  if(first < 0) first = 0;
+  if(first + 7 > rows) first = (rows > 7) ? rows - 7 : 0;
+
+  for(int i = 0; i < 7 && first + i < rows; i++)
+  {
+    const int row = first + i;
+    const int y = paneRows[i];
+    const bool sel = (row == podcastCursor);
+    if(sel)
+      spr.fillRect(PANE_X + 3, y - 2, PANE_W - 6, 16, TH.menu_hl_bg);
+
+    int item = -1;
+    const int kind = podcastEpisodeRowKind(row, &item);
+    char label[PODCAST_TITLE_LEN + 32];
+    if(kind == 1)
+      strlcpy(label, podcastPage > 0 ? "上一页（继续旋转）"
+                                     : "上一页（转到最后）",
+              sizeof(label));
+    else if(kind == 2)
+      strlcpy(label, podcastPage + 1 < pages ? "下一页（继续旋转）"
+                                             : "下一页（转到最前）",
+              sizeof(label));
+    else
+      snprintf(label, sizeof(label), "%d. %s", item + 1, podcastTitle(item));
+
+    // The episode on air is green with the same play / pause marker as the
+    // station list; it follows the queue when the next episode starts.
+    const bool episodeOnAir =
+      (kind == 0 && item >= 0 && netRadioState() != NETRADIO_IDLE &&
+       netRadioFileOwner() == NETRADIO_OWNER_PODCAST &&
+       podcastPlaying() == item);
+
+    uint16_t fg = TH.freq_hl_sel;
+    if(sel) fg = TH.text;
+    else if(episodeOnAir) fg = NET_ROW_GREEN;
+    else if(kind) fg = NET_HINT;
+
+    // Wider left margin keeps the marker clear of a long, centred title.
+    paneMarquee(String(label), y, kind == 0 ? PANE_W - 30 : PANE_W - 16,
+                fg, sel ? TH.menu_hl_bg : TH.menu_bg, sel);
+
+    if(episodeOnAir)
+    {
+      const uint16_t ic = sel ? TH.menu_hl_text : NET_ROW_GREEN;
+      if(netRadioPaused())
+      {
+        spr.fillRect(PANE_X + 7, y + 3, 2, 9, ic);
+        spr.fillRect(PANE_X + 11, y + 3, 2, 9, ic);
+      }
+      else
+        spr.fillTriangle(PANE_X + 7, y + 3, PANE_X + 7, y + 12, PANE_X + 14,
+                         y + 8, ic);
+    }
+  }
+
+  drawNetScrollBar(PANE_X + PANE_W - 6, 42, 112, first, 7, rows);
+}
+
+//
+// Subsonic browser: a 7-row window. Level 0 lists the playlists, level 1 the
+// tracks of the playlist that was opened. Rotation walks the rows, a click
+// opens the playlist / plays the track, a 0.4 s hold release goes back.
+//
+static void drawSubsonicPane()
+{
+  const int rows = (subsonicLevel == 0) ? subsonicPlaylistCount()
+                                        : subsonicTrackCount();
+  if(subsonicCursor >= rows) subsonicCursor = rows > 0 ? rows - 1 : 0;
+
+  // R139：标题同样是「分组名/歌单」，没选过连接时退回 "Subsonic"。
+  String headText = ncActiveName(NC_KIND_SUB);
+  if(headText.length()) headText += "/";
+  headText += (subsonicLevel == 0) ? String("歌单")
+                                   : String(subsonicPlaylistName(subsonicPlaylist));
+  // Leave room for the entry count in the header's right corner.
+  drawNetPane(fitText(headText, PANE_W - 40, FONT_SMALL).c_str());
+
+  // Entry count in the header's right corner (before the Wi-Fi badge).
+  spr.setTextDatum(TR_DATUM);
+  spr.setTextColor(TH.menu_item, TH.menu_bg);
+  spr.drawString(String(rows).c_str(), PANE_X + PANE_W - 26, PANE_Y + 4,
+                 FONT_SMALL);
+
+  if(rows == 0)
+  {
+    paneText(subsonicLevel == 0 ? "歌单为空" : "曲目为空",
+             paneRows[3], NET_HINT);
+    return;
+  }
+
+  int first = subsonicCursor - 3;
+  if(first < 0) first = 0;
+  if(first + 7 > rows) first = (rows > 7) ? rows - 7 : 0;
+
+  for(int i = 0; i < 7 && first + i < rows; i++)
+  {
+    const int idx = first + i;
+    const int y = paneRows[i];
+    const bool sel = (idx == subsonicCursor);
+    if(sel)
+      spr.fillRect(PANE_X + 3, y - 1, PANE_W - 6, 16, TH.menu_hl_bg);
+
+    const char *label = (subsonicLevel == 0) ? subsonicPlaylistName(idx)
+                                             : subsonicTrackTitle(idx);
+    // 正在推流的曲目整行绿色（和另外两处列表规则一致）。
+    const bool onAir = (subsonicLevel == 1 && idx == subsonicPlayingTrack() &&
+                        netRadioState() != NETRADIO_IDLE && netRadioCurrent() < 0);
+    // 曲名左对齐（居中会把长标题左右都裁掉）；onAir 的三角占左端
+    // PANE_X+6..13，正文从 +16 起，避免色块压住首字（R78）。
+    paneMarquee(String(label), y, onAir ? PANE_W - 30 : PANE_W - 18,
+                sel ? TH.text : (onAir ? NET_ROW_GREEN : TH.freq_hl_sel),
+                sel ? TH.menu_hl_bg : TH.menu_bg, sel,
+                onAir ? PANE_X + 16 : PANE_X + 8);
+
+    if(onAir)
+      spr.fillTriangle(PANE_X + 6, y + 3, PANE_X + 6, y + 13, PANE_X + 13,
+                       y + 8, NET_ROW_GREEN);
+  }
+
+  drawNetScrollBar(PANE_X + PANE_W - 6, 42, 112, first, 7, rows);
+}
+
+// 6×10 的小喇叭图标：左侧箱体 + 向右张开的号角，颜色跟正文一致。
+template <typename G>
+static void drawSpeakerGlyph(G &g, int x, int y, uint16_t color)
+{
+  g.fillRect(x, y + 7, 2, 5, color);                                  // 箱体
+  g.fillTriangle(x + 2, y + 9, x + 5, y + 5, x + 5, y + 14, color);   // 号角
+}
+
+//
+// 网络收音机 station list: the stream details (state, codec/bitrate, Wi-Fi)
+// stay in the upper part of the pane, the stations scroll underneath.
+// Compact stream strip shown in the pane header: AAC/64k/-55dB/🔊30.
+// `reserve` keeps the right-hand corner free (the Wi-Fi icon sits there on the
+// player page; the podcast list pins its page number there).
+// 生成顶部那条播放信息串（编码/码率/信号/音量），放不下时从右往左丢字段。
+// 返回保留的字段数：4 表示音量也在（由调用方单独画小喇叭），其余为 1..3。
+static int buildStreamText(char *line, size_t len, int maxW)
+{
+  char codec[16];
+  const char *c = netRadioCodecName();
+  strlcpy(codec, (c && c[0]) ? c : "---", sizeof(codec));
+  for(char *p = codec; *p; p++)
+    if(*p >= 'a' && *p <= 'z') *p = *p - 'a' + 'A';
+
+  char rate[12] = "---";
+  if(netRadioBitRate())
+    snprintf(rate, sizeof(rate), "%luk",
+             (unsigned long)(netRadioBitRate() / 1000));
+
+  char db[12] = "";
+  if(WiFi.isConnected()) snprintf(db, sizeof(db), "%ddB", WiFi.RSSI());
+
+  char vol[8];
+  snprintf(vol, sizeof(vol), "%u", (unsigned)netRadioVolume());
+
+  // One line with slash separators so each field is easy to tell apart:
+  //   AAC/64k/-56dB/🔊30
+  // Fields are dropped from the right while the line would not fit.
+  const char *parts[4] = {codec, rate, db[0] ? db : "--dB", vol};
+  const int volIconW = 6, volGap = 5;     // 小喇叭 6px，与数字之间留 5px
+  int n = 4, tw = 0;
+  do
+  {
+    int l = 0;
+    line[0] = 0;
+    // 音量那段不拼进字符串：它前面要画喇叭图标，最后单独输出。
+    const int cnt = (n == 4) ? 3 : n;
+    for(int i = 0 ; i < cnt && l < (int)len - 1 ; i++)
+    {
+      if(i) line[l++] = '/';
+      line[l] = 0;
+      l += snprintf(line + l, len - l, "%s", parts[i]);
+    }
+    tw = spr.textWidth(line, FONT_SMALL);
+    if(n == 4)
+      tw += spr.textWidth("/", FONT_SMALL) + volIconW + volGap +
+            spr.textWidth(vol, FONT_SMALL);
+  } while(tw > maxW && --n > 1);
+  return n;
+}
+
+static void drawStreamStrip(int y, int reserve)
+{
+  const bool playing = (netRadioState() == NETRADIO_PLAYING) &&
+                       !netRadioPaused();
+  const int cx = PANE_X + (PANE_W - reserve) / 2;
+
+  char line[64];
+  const int n = buildStreamText(line, sizeof(line),
+                                PANE_W - reserve - 8 - 13);
+
+  char vol[8];
+  snprintf(vol, sizeof(vol), "%u", (unsigned)netRadioVolume());
+  const int volIconW = 6, volGap = 5;
+  int tw = spr.textWidth(line, FONT_SMALL);
+  if(n == 4)
+    tw += spr.textWidth("/", FONT_SMALL) + volIconW + volGap +
+          spr.textWidth(vol, FONT_SMALL);
+
+  const int iconW = 7, gIcon = 6;
+  const int total = iconW + gIcon + tw;
+  int x = cx - total / 2;
+  const uint16_t iconColor = playing ? NET_ROW_GREEN : TH.text;
+  if(playing)
+    spr.fillTriangle(x, y + 3, x, y + 12, x + iconW, y + 7, iconColor);
+  else
+  {
+    spr.fillRect(x + 1, y + 3, 2, 9, iconColor);
+    spr.fillRect(x + 4, y + 3, 2, 9, iconColor);
+  }
+  x += iconW + gIcon;
+
+  spr.setTextDatum(TL_DATUM);
+  spr.setTextColor(TH.text, TH.menu_bg);
+  spr.drawString(line, x, y, FONT_SMALL);
+  if(n == 4)
+  {
+    x += spr.textWidth(line, FONT_SMALL);
+    spr.drawString("/", x, y, FONT_SMALL);
+    x += spr.textWidth("/", FONT_SMALL);
+    drawSpeakerGlyph(spr, x, y, TH.text);   // 小喇叭代替原来的“音”字
+    x += volIconW + volGap;                 // 3px 间隔
+    spr.drawString(vol, x, y, FONT_SMALL);
+  }
+}
+
+// R166：当前这张列表页是不是这次点播的来源页（分组号要一致），并且还在放
+// （暂停也算）。不是来源页就不画信息条，列表页继续显示自己的标题。
+static bool stripOnListPage(uint8_t src, int group)
+{
+  if(stripSrc != src) return false;
+  if(group >= 0 && stripSrcGroup != group) return false;
+  return(netRadioState() != NETRADIO_IDLE);
+}
+
+//
+// 网络收音机 header band, shared by the group and station lists.
+// R143：列表页只显示列表标题（或失败原因）；播放状态条只在播放器页显示，
+// 之前边放边浏览列表时那条编码/码率/音量会把组名顶掉。
+//
+static void drawNetRadioBand(const char *fallback)
+{
+  char line[160];
+
+  if(netRadioFailed())
+  {
+    snprintf(line, sizeof(line), "连接失败：%s", netRadioFailedName());
+    spr.setTextDatum(TC_DATUM);
+    spr.setTextColor(NET_ROW_RED, TH.menu_bg);
+    spr.drawString(fitText(String(line), PANE_W - 44, FONT_SMALL).c_str(),
+                   PANE_CX, PANE_Y + 4, FONT_SMALL);
+  }
+  else
+  {
+    spr.setTextDatum(TC_DATUM);
+    spr.setTextColor(TH.menu_hdr, TH.menu_bg);
+    spr.drawString(fitText(String(fallback), PANE_W - 44, FONT_SMALL).c_str(),
+                   PANE_CX, PANE_Y + 4, FONT_SMALL);
+  }
+}
+
+//
+// 网络收音机 first level: the groups ("组名  N台"). The same view serves the
+// opened list (selectable) and the desktop preview (the knob still walks the
+// source column, so nothing is highlighted).
+//
+static void drawNetGroupList(bool selectable)
+{
+  const int count = netRadioGroupCount();
+  drawNetPane("");
+
+  if(count == 0)
+  {
+    paneText("还没有电台", 60, NET_HINT);
+    paneText("在网页 /netradio 添加", 84, NET_HINT);
+    return;
+  }
+
+  char line[160];
+  snprintf(line, sizeof(line), "网络收音机 · %d 组", count);
+  drawNetRadioBand(line);
+
+  if(stationGroup < 0) stationGroup = 0;
+  if(stationGroup >= count) stationGroup = count - 1;
+
+  int first = stationGroup - 4;
+  if(first < 0) first = 0;
+  if(first + 8 > count) first = (count > 8) ? count - 8 : 0;
+
+  // The group that owns the station on air is drawn green, like the left
+  // source column marks 网络收音机 while a station plays.
+  const int curStation = netRadioCurrent();
+  const int onAirGroup =
+    (curStation >= 0 && netRadioState() == NETRADIO_PLAYING)
+      ? netRadioGroupOfStation(curStation) : -1;
+
+  for(int i = 0; i < 8 && first + i < count; i++)
+  {
+    const int idx = first + i;
+    const int y = 28 + i * 16;
+    const bool sel = selectable && (idx == stationGroup);
+    if(sel)
+      spr.fillRect(PANE_X + 3, y - 1, PANE_W - 6, 16, TH.menu_hl_bg);
+
+    char label[64];
+    snprintf(label, sizeof(label), "%s  %d台", netRadioGroupName(idx),
+             netRadioGroupStationCount(idx));
+    paneMarquee(String(label), y, PANE_W - 18,
+                sel ? TH.text : (idx == onAirGroup ? NET_ROW_GREEN
+                                                   : TH.freq_hl_sel),
+                sel ? TH.menu_hl_bg : TH.menu_bg, sel);
+  }
+
+  drawNetScrollBar(PANE_X + PANE_W - 6, 27, 128, first, 8, count);
+}
+
+//
+// 网络收音机 second level: the stations of stationGroup, with the play /
+// pause marker on the one that is on air.
+//
+static void drawNetStationList(bool selectable)
+{
+  // A playlist reload (web save) can shrink the group list under the cursor.
+  const int groups = netRadioGroupCount();
+  if(stationGroup < 0) stationGroup = 0;
+  if(groups > 0 && stationGroup >= groups) stationGroup = groups - 1;
+
+  const int count = netRadioGroupStationCount(stationGroup);
+  const int cur = netRadioCurrent();
+  const int state = netRadioState();
+  char line[160];
+
+  drawNetPane("");
+
+  if(count == 0)
+  {
+    paneText("这个分组还没有电台", 60, NET_HINT);
+    paneText("在网页 /netradio 添加", 84, NET_HINT);
+    return;
+  }
+
+  // R166：这张台表上点过台，就用播放信息条顶掉顶部那行组名。
+  if(stripOnListPage(STRIP_SRC_RADIO_ST, stationGroup))
+    drawStreamStrip(PANE_Y + 2, 26);
+  else
+  {
+    snprintf(line, sizeof(line), "%s · %d 台", netRadioGroupName(stationGroup),
+             count);
+    drawNetRadioBand(line);
+  }
+
+  // Cursor position inside the group (station indices are absolute).
+  int pos = 0;
+  for(int i = 0; i < count; i++)
+    if(netRadioStationInGroup(stationGroup, i) == stationCursor) { pos = i; break; }
+
+  int first = pos - 4;
+  if(first < 0) first = 0;
+  if(first + 8 > count) first = (count > 8) ? count - 8 : 0;
+
+  for(int i = 0; i < 8 && first + i < count; i++)
+  {
+    const int idx = netRadioStationInGroup(stationGroup, first + i);
+    if(idx < 0) break;
+    const int y = 28 + i * 16;
+    const bool sel = selectable && (idx == stationCursor);
+    if(sel)
+      spr.fillRect(PANE_X + 3, y - 1, PANE_W - 6, 16, TH.menu_hl_bg);
+
+    paneMarquee(String(netRadioName(idx)), y, PANE_W - 18,
+                sel ? TH.text : TH.freq_hl_sel,
+                sel ? TH.menu_hl_bg : TH.menu_bg, sel);
+
+    // White play / pause marker on the station that is on air.
+    if(idx == cur && state != NETRADIO_IDLE)
+    {
+      const uint16_t ic = 0xFFFF;
+      if(state == NETRADIO_PLAYING && netRadioPaused())
+      {
+        spr.fillRect(PANE_X + 7, y + 3, 2, 9, ic);
+        spr.fillRect(PANE_X + 11, y + 3, 2, 9, ic);
+      }
+      else
+        spr.fillTriangle(PANE_X + 7, y + 3, PANE_X + 7, y + 12, PANE_X + 14,
+                         y + 8, ic);
+    }
+  }
+
+  drawNetScrollBar(PANE_X + PANE_W - 6, 27, 128, first, 8, count);
+}
+
+//
+static void drawNetStationPane()
+{
+  if(stationLevel == 0)
+    drawNetGroupList(true);
+  else
+    drawNetStationList(true);
+}
+
+// ---- R191k 网络电视：分组 -> 频道两级列表（画法照抄网络收音机）----------
+// R191ao: 与 drawNetGroupList(bool selectable) 一致——桌面预览传 false，
+// 高亮行只在真正进入列表（tvUi）后画，避免"光标还没点进去就亮"。
+static void drawTvGroupList(bool selectable)
+{
+  const int count = netTvGroupCount();
+  drawNetPane("");
+  if(count == 0)
+  {
+    paneText("还没有电视台", 60, NET_HINT);
+    paneText("在网页 /nettv 添加", 84, NET_HINT);
+    return;
+  }
+  char line[160];
+  snprintf(line, sizeof(line), "网络电视 · %d 组", count);
+  drawNetRadioBand(line);
+
+  if(tvGroup < 0) tvGroup = 0;
+  if(tvGroup >= count) tvGroup = count - 1;
+  int first = tvGroup - 4;
+  if(first < 0) first = 0;
+  if(first + 8 > count) first = (count > 8) ? count - 8 : 0;
+
+  const int cur = netTvCurrentChannel();
+  int onAirG = -1;
+  if(cur >= 0)
+  {
+    for(int g = 0; g < count; g++)
+      for(int p = 0; p < netTvGroupChannelCount(g); p++)
+        if(netTvChannelInGroup(g, p) == cur) { onAirG = g; break; }
+  }
+
+  for(int i = 0; i < 8 && first + i < count; i++)
+  {
+    const int idx = first + i;
+    const int y = 28 + i * 16;
+    const bool sel = selectable && (idx == tvGroup);
+    if(sel)
+      spr.fillRect(PANE_X + 3, y - 1, PANE_W - 6, 16, TH.menu_hl_bg);
+    char label[64];
+    snprintf(label, sizeof(label), "%s  %d台", netTvGroupName(idx),
+             netTvGroupChannelCount(idx));
+    paneMarquee(String(label), y, PANE_W - 18,
+                sel ? TH.text : (idx == onAirG ? NET_ROW_GREEN : TH.freq_hl_sel),
+                sel ? TH.menu_hl_bg : TH.menu_bg, sel);
+  }
+  drawNetScrollBar(PANE_X + PANE_W - 6, 27, 128, first, 8, count);
+}
+
+static void drawTvChannelList()
+{
+  const int groups = netTvGroupCount();
+  if(tvGroup < 0) tvGroup = 0;
+  if(groups > 0 && tvGroup >= groups) tvGroup = groups - 1;
+  const int count = netTvGroupChannelCount(tvGroup);
+  drawNetPane("");
+  if(count == 0)
+  {
+    paneText("这个分组还没有频道", 60, NET_HINT);
+    paneText("在网页 /nettv 添加", 84, NET_HINT);
+    return;
+  }
+  char line[160];
+  snprintf(line, sizeof(line), "%s · %d 台", netTvGroupName(tvGroup), count);
+  drawNetRadioBand(line);
+
+  int pos = 0;
+  for(int i = 0; i < count; i++)
+    if(netTvChannelInGroup(tvGroup, i) == tvCursor) { pos = i; break; }
+  int first = pos - 4;
+  if(first < 0) first = 0;
+  if(first + 8 > count) first = (count > 8) ? count - 8 : 0;
+
+  const int cur = netTvCurrentChannel();
+  const bool tvPlaying = netTvActive();
+  for(int i = 0; i < 8 && first + i < count; i++)
+  {
+    const int idx = netTvChannelInGroup(tvGroup, first + i);
+    if(idx < 0) break;
+    const int y = 28 + i * 16;
+    const bool sel = (idx == tvCursor);
+    if(sel)
+      spr.fillRect(PANE_X + 3, y - 1, PANE_W - 6, 16, TH.menu_hl_bg);
+    paneMarquee(String(netTvChannelName(idx)), y, PANE_W - 18,
+                sel ? TH.text : TH.freq_hl_sel,
+                sel ? TH.menu_hl_bg : TH.menu_bg, sel);
+    if(idx == cur && tvPlaying)
+    {
+      const uint16_t ic = 0xFFFF;
+      spr.fillTriangle(PANE_X + 7, y + 3, PANE_X + 7, y + 12, PANE_X + 14, y + 8, ic);
+    }
+  }
+  drawNetScrollBar(PANE_X + PANE_W - 6, 27, 128, first, 8, count);
+}
+
+static void drawNetTvPane()
+{
+  if(tvLevel == 0) drawTvGroupList(true);
+  else drawTvChannelList();
+}
+
+//
+// 蜻蜓FM first level: 下载行 + 分类（组名 N台）. qtfmCursor 0 = 下载行,
+// 1..N = 组. selectable = false is the desktop preview.
+//
+static void drawQtfmGroupList(bool selectable)
+{
+  const int groups = qtfmGroupCount();
+  const int rows = groups + 1;
+  drawNetPane("");
+
+  char line[160];
+  snprintf(line, sizeof(line), "蜻蜓FM · %d 组 %d 台", groups, qtfmCount());
+  drawNetRadioBand(line);
+
+  if(qtfmCursor < 0) qtfmCursor = 0;
+  if(qtfmCursor >= rows) qtfmCursor = rows - 1;
+
+  int first = qtfmCursor - 4;
+  if(first < 0) first = 0;
+  if(first + 8 > rows) first = (rows > 8) ? rows - 8 : 0;
+
+  for(int i = 0; i < 8 && first + i < rows; i++)
+  {
+    const int row = first + i;
+    const int y = 28 + i * 16;
+    const bool sel = selectable && (row == qtfmCursor);
+    if(sel)
+      spr.fillRect(PANE_X + 3, y - 1, PANE_W - 6, 16, TH.menu_hl_bg);
+
+    char label[64];
+    if(row == 0)
+      strlcpy(label, groups > 0 ? "重新下载电台列表" : "下载电台列表", sizeof(label));
+    else
+      snprintf(label, sizeof(label), "%s  %d台", qtfmGroupName(row - 1),
+               qtfmGroupStationCount(row - 1));
+
+    paneMarquee(String(label), y, PANE_W - 18,
+                sel ? TH.text : (row == 0 ? NET_HINT : TH.freq_hl_sel),
+                sel ? TH.menu_hl_bg : TH.menu_bg, sel);
+  }
+  drawNetScrollBar(PANE_X + PANE_W - 6, 27, 128, first, 8, rows);
+
+  if(groups == 0)
+  {
+    paneText("还没有电台列表", 60, NET_HINT);
+    paneText("点第一行下载（约30秒）", 84, NET_HINT);
+  }
+}
+
+//
+// 蜻蜓FM second level: the stations of qtfmGroup, with the play / pause
+// marker on the one that is on air.
+//
+static void drawQtfmStationList(bool selectable)
+{
+  const int n = qtfmGroupStationCount(qtfmGroup);
+  drawNetPane("");
+
+  if(n == 0)
+  {
+    paneText("这个分组没有电台", 60, NET_HINT);
+    paneText("返回上级重新下载电台列表", 84, NET_HINT);
+    return;
+  }
+
+  // R166：这张台表上点过台，就用播放信息条顶掉顶部那行组名；退回分组即消失。
+  if(stripOnListPage(STRIP_SRC_QT_STATION, qtfmGroup))
+    drawStreamStrip(PANE_Y + 2, 26);
+  else
+  {
+    char line[160];
+    snprintf(line, sizeof(line), "%s · %d 台", qtfmGroupName(qtfmGroup), n);
+    drawNetRadioBand(line);
+  }
+
+  if(qtfmCursor < 0) qtfmCursor = 0;
+  if(qtfmCursor >= n) qtfmCursor = n - 1;
+
+  int first = qtfmCursor - 4;
+  if(first < 0) first = 0;
+  if(first + 8 > n) first = (n > 8) ? n - 8 : 0;
+
+  for(int i = 0; i < 8 && first + i < n; i++)
+  {
+    const int pos = first + i;
+    const int idx = qtfmStationInGroup(qtfmGroup, pos);
+    if(idx < 0) break;
+    const int y = 28 + i * 16;
+    const bool sel = selectable && (pos == qtfmCursor);
+    if(sel)
+      spr.fillRect(PANE_X + 3, y - 1, PANE_W - 6, 16, TH.menu_hl_bg);
+
+    const bool onAir = qtfmOnAir(idx);
+    paneMarquee(String(qtfmStationName(idx)), y, PANE_W - 18,
+                sel ? TH.text : (onAir ? NET_ROW_GREEN : TH.freq_hl_sel),
+                sel ? TH.menu_hl_bg : TH.menu_bg, sel);
+
+    // White play / pause marker on the station that is on air.
+    if(onAir)
+    {
+      const uint16_t ic = 0xFFFF;
+      if(netRadioState() == NETRADIO_PLAYING && netRadioPaused())
+      {
+        spr.fillRect(PANE_X + 7, y + 3, 2, 9, ic);
+        spr.fillRect(PANE_X + 11, y + 3, 2, 9, ic);
+      }
+      else
+        spr.fillTriangle(PANE_X + 7, y + 3, PANE_X + 7, y + 12, PANE_X + 14,
+                         y + 8, ic);
+    }
+  }
+
+  drawNetScrollBar(PANE_X + PANE_W - 6, 27, 128, first, 8, n);
+}
+
+//
+static void drawQtfmPane()
+{
+  if(qtfmLevel == 0)
+    drawQtfmGroupList(true);
+  else
+    drawQtfmStationList(true);
+}
+
+//
+// 网络收音机 on the desktop: the group list is shown straight away so the
+// pane is useful before anything plays. The knob still walks the source
+// column, so no row is highlighted here; a click opens the list.
+//
+static void drawNetRadioPane()
+{
+  drawNetGroupList(false);
+}
+
+//
+// 软重启确认框（R125）
+//
+// 收音机主菜单的「软重启」（R151 从设置里挪出来，紧跟设置）和网络播放长按面板的
+// 「软重启」共用一个确认框：
+//   「现在重启?」+「确定」「取消」两个按钮，默认停在「取消」；
+//   「取消」上显示剩余秒数，5 秒不操作或点「取消」都直接退出，不会重启。
+// 转编码器在「确定 / 取消」之间切换，点击执行当前选中的按钮。
+//
+static bool rebootAskUi = false;
+static bool rebootAskOk = false;    // false = 「取消」选中（默认）
+static uint8_t rebootAskLeft = 5;   // 「取消」上显示的剩余秒数
+static uint32_t rebootAskSecAt = 0;
+static bool rebootAskFresh = false; // 刚打开：下一拍立刻画出来
+
+// R173：只给这两个「软重启」确认框使用的一次性界面返回标记。
+// RTC_NOINIT 在 ESP.restart() 后保留；启动读取后立即清除，其他重启路径不受影响。
+RTC_NOINIT_ATTR static uint32_t rebootReturnMagic;
+RTC_NOINIT_ATTR static uint32_t rebootReturnNetplay;
+#define REBOOT_RETURN_MAGIC 0x52333453ul
+
+bool rebootReturnToNetplay()
+{
+  if(rebootReturnMagic != REBOOT_RETURN_MAGIC)
+  {
+    rebootReturnMagic = 0;
+    rebootReturnNetplay = 0;
+    return(false);
+  }
+  const bool netplay = rebootReturnNetplay != 0;
+  rebootReturnMagic = 0;
+  rebootReturnNetplay = 0;
+  return(netplay);
+}
+
+// 真正重启前先收尾：落盘 → 停网络播放 → 重启。
+// 顺序不能反：Flash 正在写的时候被复位，和之前那次崩溃是同一类问题。
+static void rebootAskDoIt()
+{
+  const bool returnNetplay = currentCmd == CMD_NETPLAY;
+  rebootAskUi = false;
+  Serial.printf("[reboot] soft restart from %s\n", returnNetplay ? "netplay" : "radio");
+  Serial.flush();
+  prefsSave(SAVE_SETTINGS | SAVE_CUR_BAND);
+  netRadioConfigFlush();
+  netRadioStop();
+  delay(150);
+  rebootReturnNetplay = returnNetplay ? 1 : 0;
+  rebootReturnMagic = REBOOT_RETURN_MAGIC;
+  ESP.restart();
+}
+
+void rebootAskOpen()
+{
+  rebootAskUi = true;
+  rebootAskOk = false;
+  rebootAskLeft = 5;
+  rebootAskSecAt = millis();
+  rebootAskFresh = true;
+}
+
+bool rebootAskActive()
+{
+  return(rebootAskUi);
+}
+
+// 每秒走一格倒计时，走完自动取消。返回 true 表示界面需要重画。
+bool rebootAskTick()
+{
+  if(!rebootAskUi) return(false);
+  if(rebootAskFresh)
+  {
+    rebootAskFresh = false;
+    rebootAskSecAt = millis();
+    return(true);
+  }
+  if((uint32_t)(millis() - rebootAskSecAt) < 1000) return(false);
+  rebootAskSecAt += 1000;
+  if(rebootAskLeft > 0) rebootAskLeft--;
+  if(!rebootAskLeft) rebootAskUi = false;   // 5 秒没操作 = 不重启
+  return(true);
+}
+
+void rebootAskRotate(int16_t enc)
+{
+  if(!rebootAskUi || !enc) return;
+  rebootAskOk = !rebootAskOk;
+}
+
+void rebootAskClick(bool shortPress)
+{
+  if(!rebootAskUi) return;
+  // R145：这里的 shortPress 是「按住 0.5~2 秒」那一档，普通点一下（<0.5 秒）
+  // 传进来是 false。以前按 false 直接 return，两边菜单的「软重启」框都点不动。
+  // 框本身已经是模态的、默认停在「取消」、5 秒自动取消，缺的是这一下确认。
+  (void)shortPress;
+  if(rebootAskOk) rebootAskDoIt();
+  else rebootAskUi = false;        // 取消
+}
+
+// 画在整屏 sprite 上，必须在 pushSprite 之前调用（见 Draw.cpp 两处）。
+void rebootAskDraw()
+{
+  if(!rebootAskUi) return;
+
+  const int w = 236;
+  const int h = 92;
+  const int x = (DISPLAY_WIDTH - w) / 2;
+  const int y = (DISPLAY_HEIGHT - h) / 2;
+
+  spr.fillRoundRect(x, y, w, h, 6, TH.menu_bg);
+  spr.drawRoundRect(x, y, w, h, 6, TH.menu_border);
+
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(TH.menu_hdr, TH.menu_bg);
+  spr.drawString("现在重启?", DISPLAY_WIDTH / 2, y + 22, FONT_SMALL);
+
+  // 两个按钮：默认高亮「取消」，并在它上面显示 5 秒倒计时。
+  char cancelText[16];
+  snprintf(cancelText, sizeof(cancelText), "取消 %u", (unsigned)rebootAskLeft);
+  const int bw = 92;
+  const int bh = 28;
+  const int by = y + 50;
+  const int okX = x + 22;
+  const int cancelX = x + w - 22 - bw;
+
+  spr.fillRoundRect(okX, by, bw, bh, 4, rebootAskOk ? TH.menu_hl_bg : TH.menu_bg);
+  spr.drawRoundRect(okX, by, bw, bh, 4, TH.menu_border);
+  spr.setTextColor(rebootAskOk ? TH.menu_hl_text : TH.menu_item, TH.menu_bg);
+  spr.drawString("确定", okX + bw / 2, by + bh / 2, FONT_SMALL);
+
+  spr.fillRoundRect(cancelX, by, bw, bh, 4, rebootAskOk ? TH.menu_bg : TH.menu_hl_bg);
+  spr.drawRoundRect(cancelX, by, bw, bh, 4, TH.menu_border);
+  spr.setTextColor(rebootAskOk ? TH.menu_item : TH.menu_hl_text,
+                   rebootAskOk ? TH.menu_bg : TH.menu_hl_bg);
+  spr.drawString(cancelText, cancelX + bw / 2, by + bh / 2, FONT_SMALL);
+}
+
+bool doSideBar(uint16_t cmd, int16_t enc, int16_t enca)
+{
+  // Ignore idle encoder
+  if(!enc) return(false);
+
+  // 软重启确认框是模态的：转动只在「确定 / 取消」之间切换。
+  if(rebootAskActive())
+  {
+    rebootAskRotate(enc);
+    return(true);
+  }
+
+  switch(cmd)
+  {
+    // Menus and list-based options must take scrollDirection into account
+    case CMD_MENU:       doMenu(scrollDirection * enc);break;
+    case CMD_MODE:       doMode(scrollDirection * enc);break;
+    case CMD_STEP:       doStep(scrollDirection * enc);break;
+    case CMD_AGC:        doAgc(enc);break;
+    case CMD_BANDWIDTH:  doBandwidth(scrollDirection * enc);break;
+    case CMD_VOLUME:     doVolume(enca);break;
+    case CMD_SOFTMUTE:   doSoftMute(enc);break;
+    case CMD_BAND:       doBand(scrollDirection * enc);break;
+    case CMD_AVC:        doAvc(enc);break;
+    case CMD_FM_REGION:  doFmRegion(scrollDirection * enc);break;
+    case CMD_FM_STEREO:  doFmStereo(scrollDirection * enc);break;
+    case CMD_DSP_PATCHES: doDspPatches(scrollDirection * enc);break;
+    case CMD_SETTINGS:   doSettings(scrollDirection * enc);break;
+    case CMD_BRT:        doBrt(enca);break;
+    case CMD_CAL:        doCal(enca);break;
+    case CMD_BATTCAL:    doBattCal(enc);break;
+    case CMD_THEME:      doTheme(scrollDirection * enc);break;
+    case CMD_UI:         doUILayout(scrollDirection * enc);break;
+    case CMD_RDS:        doRDSMode(scrollDirection * enc);break;
+    case CMD_MEMORY:     doMemory(scrollDirection * enca);break;
+    case CMD_FREQENTRY:  doFreqEntry(scrollDirection * enc);break;
+    case CMD_OFFTIMER:   doOffTimer(enca);break;
+    case CMD_STBYTIMER:  doStandbyTimer(enca);break;
+    case CMD_SLEEP:      doSleep(enca);break;
+    case CMD_SLEEPMODE:  doSleepMode(scrollDirection * enc);break;
+    case CMD_USBMODE:    doUSBMode(scrollDirection * enc);break;
+    case CMD_TCPMODE:    doTCPMode(scrollDirection * enc);break;
+    case CMD_BLEMODE:    doBleMode(scrollDirection * enc);break;
+    case CMD_WIFIMODE:   doWiFiMode(scrollDirection * enc);break;
+    case CMD_RADIO:      doRadioMenu(scrollDirection * enc); break;
+    // 网络播放（R121/R122）：方向和收音机对齐。收音机那套是「顺时针 = 往上一
+    // 格」，网络播放内部各页写的是「顺时针 = 往下一格」，两边基准相反，所以
+    // 这里取一次负号；再乘 scrollDirection，保证设置里翻转时两边一起翻。
+    case CMD_NETPLAY:    doNetPlay(-scrollDirection * enc, -scrollDirection * enca);   break;
+    case CMD_ZOOM:       doZoom(enc);break;
+    case CMD_SCROLL:     doScrollDir(enc);break;
+    case CMD_ENCODER:    doEncoderMode(enc);break;
+    case CMD_UTCOFFSET:  doUTCOffset(scrollDirection * enc);break;
+    case CMD_DATETIME:   doDateTime(enc);break;
+    case CMD_SQUELCH:    doSquelch(enca);break;
+    case CMD_UPDATEFW:   updateFwIdx = wrap_range(updateFwIdx, scrollDirection * enc, 0, LAST_ITEM(updateFwActions));break;
+    case CMD_ABOUT:      doAbout(enc);break;
+    default:             return(false);
+  }
+
+  // Encoder input handled
+  return(true);
+}
+
+bool clickHandler(uint16_t cmd, bool shortPress)
+{
+  // 软重启确认框打开时吃掉所有点击：只有「确定」才真重启。
+  if(rebootAskActive())
+  {
+    rebootAskClick(shortPress);
+    return(true);
+  }
+
+  switch(cmd)
+  {
+    case CMD_MENU:     clickMenu(menuIdx, shortPress);break;
+    case CMD_SETTINGS: clickSettings(settingsIdx, shortPress);break;
+    case CMD_UPDATEFW: otaRequestLatest(updateFwIdx == 1);break;
+    case CMD_MEMORY:   clickMemory(memoryIdx);break;
+    case CMD_FREQENTRY: clickFreqEntry();break;
+    case CMD_HELP:
+      // Any click closes the page and returns to the list it was opened from.
+      currentCmd = helpParentCmd;
+      break;
+    case CMD_BLEMODE:  clickBleMode(bleModeMenuIdx, shortPress);break;
+    case CMD_WIFIMODE: clickWiFiMode(wifiMenuIdx, shortPress);break;
+    case CMD_RADIO:    clickRadioMenu(shortPress);break;
+    case CMD_NETPLAY:  clickNetPlay(shortPress);break;
+    case CMD_OFFTIMER:
+      if(shortPress)
+      {
+        offTimerMinutes = 0;
+        offTimerRestart();
+        prefsRequestSave(SAVE_SETTINGS);
+      }
+      else currentCmd = CMD_NONE;
+      break;
+    case CMD_STBYTIMER:
+      // Both press lengths just close the sidebar. Clearing the timer here made
+      // a normal exit wipe the countdown by accident; turning it down to zero
+      // is the explicit way to switch it off.
+      currentCmd = CMD_NONE;
+      break;
+    case CMD_VOLUME:   clickVolume(shortPress);break;
+    case CMD_AVC:      clickAvc(shortPress);break;
+    case CMD_SQUELCH:  clickSquelch(shortPress);break;
+    case CMD_SEEK:     clickSeek(shortPress);break;
+    case CMD_SCAN:     clickScan(shortPress);break;
+    case CMD_FREQ:     return(clickFreq(shortPress));
+    case CMD_DATETIME: clickDateTime(shortPress);break;
+    default:           return(false);
+  }
+
+  // Encoder input handled
+  return(true);
+}
+
+//
+// Selecting given band
+//
+
+void selectBand(uint8_t idx, bool drawLoadingPatch)
+{
+  // Silence clicks during reconfiguration using the configured hardware mute method.
+  // https://github.com/esp32-si4732/ats-mini/discussions/103
+  muteOn(MUTE_TEMP, true, !audioClamp);
+
+  // Set band and mode
+  bandIdx = min(idx, LAST_ITEM(bands));
+  currentMode = bands[bandIdx].bandMode;
+
+  // Load the selected DSP patch as needed
+  loadDSPPatch(getCurrentBandwidth()->idx, drawLoadingPatch);
+
+  // Switch radio to the selected band
+  useBand(&bands[bandIdx]);
+
+  // Set bandwidth for the current mode
+  setBandwidth();
+
+  // Clear current station info (RDS/CB)
+  clearStationInfo();
+
+  // Check for named frequencies
+  identifyFrequency(currentFrequency);
+
+  // Set default digit position based on the current step
+  resetFreqInputPos();
+
+  muteOn(MUTE_TEMP, false, !audioClamp);
+}
+
+//
+// 最近播放: the last 15 items across the network sources, from /recent.txt.
+// A click replays the entry (see clickNetPlay); 电台 entries are resolved by
+// URL against the current playlist.
+//
+static const char *recentKindName(int kind)
+{
+  switch(kind)
+  {
+    case NETRADIO_OWNER_SHARE:    return "共享";
+    case NETRADIO_OWNER_SUBSONIC: return "Subsonic";
+    case NETRADIO_OWNER_PODCAST:  return "播客";
+    case NETRADIO_OWNER_QTMFM:    return "蜻蜓";
+    case FAV_KIND_SMB:            return "Samba";
+    default:                      return "电台";
+  }
+}
+
+// R183：最近播放里「当前正在播/暂停中的那一条」的行号。点击（点当前项要
+// 切换暂停）和图标绘制（▶/⏸）共用同一判断，避免两处口径不一致——R180 就是
+// 转动/点击两处分派顺序不同出的 bug。返回 -1 表示当前没有在播文件/台。
+static int recentOnAirRow()
+{
+  const int n = recentCount();
+  if(netRadioState() == NETRADIO_IDLE) return -1;
+  const int station = netRadioCurrent();
+  if(station >= 0)
+  {
+    const char *url = netRadioUrl(station);
+    if(url[0])
+      for(int i = 0; i < n; i++)
+        if(recentKind(i) == NETRADIO_OWNER_NONE &&
+           strcmp(recentPath(i), url) == 0)
+          return i;
+  }
+  else if(netRadioFileLabel()[0])
+  {
+    const int owner = netRadioFileOwner();
+    for(int i = 0; i < n; i++)
+      if(recentKind(i) == owner &&
+         strcmp(recentLabel(i), netRadioFileLabel()) == 0)
+        return i;
+  }
+  return -1;
+}
+
+static void drawRecentPane(bool selectable)
+{
+  const int n = recentCount();
+  drawNetPane("");
+
+  // R166：在这张列表里点过播，就用播放信息条顶掉顶部标题（预览时不画）。
+  if(selectable && stripOnListPage(STRIP_SRC_RECENT, -1))
+    drawStreamStrip(PANE_Y + 2, 26);
+  else
+  {
+    char head[48];
+    snprintf(head, sizeof(head), "最近播放 · %d 条", n);
+    drawNetRadioBand(head);
+  }
+
+  if(n == 0)
+  {
+    paneText("还没有播放记录", 60, NET_HINT);
+    paneText("播过的内容会按时间排在这里", 84, NET_HINT);
+    return;
+  }
+
+  if(recentCursor < 0) recentCursor = 0;
+  if(recentCursor >= n) recentCursor = n - 1;
+
+  int first = recentCursor - 4;
+  if(first < 0) first = 0;
+  if(first + 8 > n) first = (n > 8) ? n - 8 : 0;
+
+  // 正在播的那一条：图标和「网络收音机」「播客」列表完全一致（▶ / ⏸）。
+  // R183：判断抽到 recentOnAirRow()，与点击（点当前项切换暂停）共用同一口径。
+  const int onAirRow = recentOnAirRow();
+
+  // 没点进来（桌面预览）时只列台名，不画选中高亮；点进来以后光标行才亮。
+  for(int i = 0; i < 8 && first + i < n; i++)
+  {
+    const int row = first + i;
+    const int y = 28 + i * 16;
+    const bool sel = selectable && (row == recentCursor);
+    const bool onAir = (row == onAirRow);
+    if(sel)
+      spr.fillRect(PANE_X + 3, y - 1, PANE_W - 6, 16, TH.menu_hl_bg);
+
+    char label[96];
+    snprintf(label, sizeof(label), "%s · %s",
+             recentKindName(recentKind(row)), recentLabel(row));
+    uint16_t fg = sel ? TH.text : TH.freq_hl_sel;
+    if(!sel && onAir) fg = NET_ROW_GREEN;
+    paneMarquee(String(label), y, onAir ? PANE_W - 30 : PANE_W - 18,
+                fg, sel ? TH.menu_hl_bg : TH.menu_bg, sel);
+
+    if(onAir)
+    {
+      const uint16_t ic = sel ? TH.menu_hl_text : NET_ROW_GREEN;
+      if(netRadioPaused())
+      {
+        spr.fillRect(PANE_X + 7, y + 3, 2, 9, ic);
+        spr.fillRect(PANE_X + 11, y + 3, 2, 9, ic);
+      }
+      else
+        spr.fillTriangle(PANE_X + 7, y + 3, PANE_X + 7, y + 12, PANE_X + 14,
+                         y + 8, ic);
+    }
+  }
+  drawNetScrollBar(PANE_X + PANE_W - 6, 27, 128, first, 8, n);
+}
+
+// 我的收藏：和「最近播放」同一套画法（预览不亮、点进来才亮），
+// 除了在线地址，还会列 Samba 共享里的本地路径。
+static void drawFavPane(bool selectable)
+{
+  const int n = favCount();
+  drawNetPane("");
+
+  // R166：在这张列表里点过播，就用播放信息条顶掉顶部标题（预览时不画）。
+  if(selectable && stripOnListPage(STRIP_SRC_FAV, -1))
+    drawStreamStrip(PANE_Y + 2, 26);
+  else
+  {
+    char head[48];
+    snprintf(head, sizeof(head), "我的收藏 · %d 条", n);
+    drawNetRadioBand(head);
+  }
+
+  if(n == 0)
+  {
+    paneText("收藏夹是空的", 60, NET_HINT);
+    paneText("播放时按住旋钮 1.5 秒", 84, NET_HINT);
+    paneText("点「收藏当前」就加进来", 108, NET_HINT);
+    return;
+  }
+
+  if(favCursor < 0) favCursor = 0;
+  if(favCursor >= n) favCursor = n - 1;
+
+  int first = favCursor - 4;
+  if(first < 0) first = 0;
+  if(first + 8 > n) first = (n > 8) ? n - 8 : 0;
+
+  int onAirRow = -1;
+  if(netRadioState() != NETRADIO_IDLE)
+  {
+    const int station = netRadioCurrent();
+    if(station >= 0)
+    {
+      const char *url = netRadioUrl(station);
+      if(url[0])
+        for(int i = 0; i < n && onAirRow < 0; i++)
+          if(favKind(i) == NETRADIO_OWNER_NONE && strcmp(favPath(i), url) == 0)
+            onAirRow = i;
+    }
+    else if(netRadioFileUrl()[0])
+    {
+      const char *url = netRadioFileUrl();
+      for(int i = 0; i < n && onAirRow < 0; i++)
+        if(favPath(i)[0] && strcmp(favPath(i), url) == 0)
+          onAirRow = i;
+    }
+    else if(netRadioFilePath()[0])
+    {
+      const char *path = netRadioFilePath();
+      for(int i = 0; i < n && onAirRow < 0; i++)
+        if(favKind(i) == FAV_KIND_SMB && strcmp(favPath(i), path) == 0)
+          onAirRow = i;
+    }
+  }
+
+  for(int i = 0; i < 8 && first + i < n; i++)
+  {
+    const int row = first + i;
+    const int y = 28 + i * 16;
+    const bool sel = selectable && (row == favCursor);
+    const bool onAir = (row == onAirRow);
+    if(sel)
+      spr.fillRect(PANE_X + 3, y - 1, PANE_W - 6, 16, TH.menu_hl_bg);
+
+    char label[96];
+    snprintf(label, sizeof(label), "%s · %s",
+             recentKindName(favKind(row)), favLabel(row));
+    uint16_t fg = sel ? TH.text : TH.freq_hl_sel;
+    if(!sel && onAir) fg = NET_ROW_GREEN;
+    paneMarquee(String(label), y, onAir ? PANE_W - 30 : PANE_W - 18,
+                fg, sel ? TH.menu_hl_bg : TH.menu_bg, sel);
+
+    if(onAir)
+    {
+      const uint16_t ic = sel ? TH.menu_hl_text : NET_ROW_GREEN;
+      if(netRadioPaused())
+      {
+        spr.fillRect(PANE_X + 7, y + 3, 2, 9, ic);
+        spr.fillRect(PANE_X + 11, y + 3, 2, 9, ic);
+      }
+      else
+        spr.fillTriangle(PANE_X + 7, y + 3, PANE_X + 7, y + 12, PANE_X + 14,
+                         y + 8, ic);
+    }
+  }
+  drawNetScrollBar(PANE_X + PANE_W - 6, 27, 128, first, 8, n);
+}
+
+// 网络共享的连接选择页：一个协议下的多条连接（R120）。
+static void drawConnPane(int kind, bool selectable, int cursor)
+{
+  const int n = ncCount(kind);
+  static const char *kindName[NC_KIND_COUNT] = { "Samba", "WebDAV", "Subsonic" };
+  char title[48];
+  snprintf(title, sizeof(title), "%s · %d 个连接", kindName[kind], n);
+  // R149: 和播客 / 电台列表一样带圆角边框（原来只在左上角写标题，没有框）。
+  drawNetPane(title);
+
+  if(n <= 0)
+  {
+    spr.setTextDatum(top_left);
+    spr.setTextColor(TH.text, TH.menu_bg);
+    spr.drawString("还没有连接：去网页 /netradio 填写", PANE_X + 6, 34, FONT_SMALL);
+    return;
+  }
+
+  const int rows = 8;
+  int first = cursor - rows / 2;
+  if(first < 0) first = 0;
+  if(first > n - rows) first = n - rows;
+  if(first < 0) first = 0;
+
+  const int active = ncActive(kind);
+  for(int i = 0; i < rows && first + i < n; i++)
+  {
+    const int row = first + i;
+    const int y = 27 + i * 16;
+    const bool sel = selectable && (row == cursor);
+    const bool isActive = (row == active);
+    if(sel)
+      spr.fillRect(PANE_X + 3, y - 1, PANE_W - 6, 16, TH.menu_hl_bg);
+
+    char label[96];
+    // R149：当前账号用行首「>」标记。原来用的「●」不在中文字库里，屏上会
+    // 变成一个竖条；绿色也改成只表示「正在播放」，这里不再用绿。
+    snprintf(label, sizeof(label), "%s%s", isActive ? "> " : "", ncName(kind, row));
+    uint16_t fg = sel ? TH.text : TH.freq_hl_sel;
+    paneMarquee(String(label), y, PANE_W - 18, fg,
+                sel ? TH.menu_hl_bg : TH.menu_bg, sel);
+  }
+  drawNetScrollBar(PANE_X + PANE_W - 6, 27, 128, first, 8, n);
+}
+
+// R134：桌面预览版账号列表——光标停在 Samba / WebDAV / Subsonic 行时，
+// 右侧直接列该协议下的账号（行首「>」为当前），不带光标框；点进去才由
+// drawConnPane(kind, true, ncCursor) 画光标、选账号后进入浏览。
+static void drawConnPanePreview(int kind)
+{
+  drawConnPane(kind, false, ncActive(kind));
+}
+
+//
+// Draw functions
+//
+
+static void drawCommon(const char *title, int x, int y, int sx, bool cursor = false)
+{
+  spr.setTextDatum(MC_DATUM);
+
+  spr.setTextColor(TH.menu_hdr);
+  spr.fillRoundRect(x, 1+y, 76+sx, 110, 4, TH.menu_bg);
+  spr.drawRoundRect(x, 1+y, 76+sx, 110, 4, TH.menu_border);
+
+  spr.drawString(title, 40+x+(sx/2), 12+y, FONT_SMALL);
+  spr.drawLine(1+x, 23+y, 76+sx, 23+y, TH.menu_border);
+
+  spr.setFont(FONT_DEFAULT);
+  spr.setTextColor(TH.menu_item);
+  if(cursor)
+    spr.fillRoundRect(6+x, 24+y+(2*16), 66+sx, 16, 2, TH.menu_hl_bg);
+}
+
+static void drawMenu(int x, int y, int sx)
+{
+  spr.setTextDatum(MC_DATUM);
+
+  spr.fillRoundRect(x, 1+y, 76+sx, 110, 4, TH.menu_bg);
+  spr.drawRoundRect(x, 1+y, 76+sx, 110, 4, TH.menu_border);
+  spr.setTextColor(TH.menu_hdr);
+
+  spr.drawString("菜单", 40+x+(sx/2), 12+y, FONT_SMALL);
+  spr.drawLine(1+x, 23+y, 76+sx, 23+y, TH.menu_border);
+
+  spr.setFont(FONT_DEFAULT);
+  spr.setTextColor(TH.menu_item);
+  spr.fillRoundRect(6+x, 24+y+(2*16), 66+sx, 16, 2, TH.menu_hl_bg);
+
+  int count = ITEM_COUNT(menu);
+  // 只排可见项：隐藏的「收音机」不占行，其它顺序不变。
+  int vis[ITEM_COUNT(menu)];
+  int nv = 0;
+  for(int i = 0; i < count; i++)
+    if(!menuHidden(i)) vis[nv++] = i;
+  int pos = 0;
+  while(pos < nv && vis[pos] != menuIdx) pos++;
+  if(pos >= nv) { pos = 0; menuIdx = vis[0]; }   // 选中的正好被隐藏时回到第一项
+  for(int i=-2 ; i<3 ; i++)
+  {
+    const int item = vis[((pos + i) % nv + nv) % nv];
+    // 「网络播放」这一项固定显示绿色，不跟随主题配色。
+    const uint16_t itemColor = (item == MENU_NETPLAY) ? (uint16_t)0x07E0
+                                                      : TH.menu_item;
+    if(i==0) {
+      // 「网络播放」：即使关闭了菜单放大，也强制在大号浮层里放大显示，并用绿色字体。
+      const bool net = (item == MENU_NETPLAY);
+      spr.setTextColor(net ? (uint16_t)0x07E0 : TH.menu_hl_text, TH.menu_hl_bg);
+      drawZoomedMenu(menu[item], net, net ? (uint16_t)0x07E0 : 0);
+    } else {
+      spr.setTextColor(itemColor);
+    }
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(menu[item], 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawSettings(int x, int y, int sx)
+{
+  spr.setTextDatum(MC_DATUM);
+
+  spr.fillRoundRect(x, 1+y, 76+sx, 110, 4, TH.menu_bg);
+  spr.drawRoundRect(x, 1+y, 76+sx, 110, 4, TH.menu_border);
+  spr.setTextColor(TH.menu_hdr);
+  spr.drawString("设置", 40+x+(sx/2), 12+y, FONT_SMALL);
+  spr.drawLine(1+x, 23+y, 76+sx, 23+y, TH.menu_border);
+
+  spr.setFont(FONT_DEFAULT);
+  spr.setTextColor(TH.menu_item);
+  spr.fillRoundRect(6+x, 24+y+(2*16), 66+sx, 16, 2, TH.menu_hl_bg);
+
+  int count = ITEM_COUNT(settings);
+  for(int i=-2 ; i<3 ; i++)
+  {
+    if(i==0) {
+      drawZoomedMenu(settings[abs((settingsIdx+count+i)%count)]);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(settings[abs((settingsIdx+count+i)%count)], 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawRadioMenu(int x, int y, int sx)
+{
+  drawCommon("收音机", x, y, sx, true);
+
+  int count = ITEM_COUNT(radioMenuIds);
+  for(int i=-2 ; i<3 ; i++)
+  {
+    const char *item = radioMenuNames[abs((radioMenuIdx+count+i)%count)];
+    if(i==0) {
+      drawZoomedMenu(item);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(item, 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawMode(int x, int y, int sx)
+{
+  drawCommon(menu[MENU_MODE], x, y, sx, true);
+
+  int count = ITEM_COUNT(bandModeDesc);
+  for(int i=-2 ; i<3 ; i++)
+  {
+    if(i==0) {
+      drawZoomedMenu(bandModeDesc[abs((currentMode+count+i)%count)]);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    if((currentMode!=FM) || (i==0))
+     spr.drawString(bandModeDesc[abs((currentMode+count+i)%count)], 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawStep(int x, int y, int sx)
+{
+  int count = getLastStep(currentMode) + 1;
+  int idx   = bands[bandIdx].currentStepIdx + count;
+
+  drawCommon(menu[MENU_STEP], x, y, sx, true);
+
+  for(int i=-2 ; i<3 ; i++)
+  {
+    if(i==0) {
+      drawZoomedMenu(steps[currentMode][abs((idx+i)%count)].desc);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(steps[currentMode][abs((idx+i)%count)].desc, 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawSeek(int x, int y, int sx)
+{
+  drawCommon(menu[MENU_SEEK], x, y, sx);
+  spr.fillArc(40+x+(sx/2), 66+y, 30, 27, 135, 270, TH.menu_param);
+  spr.fillTriangle(40+x+(sx/2)-5, 66+y-32, 40+x+(sx/2)+5, 66+y-27, 40+x+(sx/2)-5, 66+y-22, TH.menu_param);
+  spr.fillArc(40+x+(sx/2), 66+y, 30, 27, 315, 450, TH.menu_param);
+  spr.fillTriangle(40+x+(sx/2)+5, 66+y+32, 40+x+(sx/2)-5, 66+y+27, 40+x+(sx/2)+5, 66+y+22, TH.menu_param);
+
+  if(seekMode()==SEEK_SCHEDULE)
+  {
+    spr.drawCircle(40+x+(sx/2), 66+y, 10, TH.menu_param);
+    spr.drawLine(40+x+(sx/2), 66+y, 40+x+(sx/2), 66+y-7, TH.menu_param);
+    spr.drawLine(40+x+(sx/2), 66+y, 40+x+(sx/2)+4, 66+y+4, TH.menu_param);
+  }
+}
+
+static void drawScan(int x, int y, int sx)
+{
+  drawCommon(menu[MENU_SCAN], x, y, sx);
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(TH.scan_rssi);
+  spr.drawString("S", 40+x+(sx/2)-30, 66+y+30, FONT_SMALL);
+  spr.setTextColor(TH.scan_snr);
+  spr.drawString("N", 40+x+(sx/2)+30, 66+y+30, FONT_SMALL);
+
+  spr.fillArc(40+x+(sx/2), 66+y, 30, 27, 135, 270, TH.menu_param);
+  spr.fillTriangle(40+x+(sx/2)-5, 66+y-32, 40+x+(sx/2)+5, 66+y-27, 40+x+(sx/2)-5, 66+y-22, TH.menu_param);
+  spr.fillArc(40+x+(sx/2), 66+y, 30, 27, 315, 450, TH.menu_param);
+  spr.fillTriangle(40+x+(sx/2)+5, 66+y+32, 40+x+(sx/2)-5, 66+y+27, 40+x+(sx/2)+5, 66+y+22, TH.menu_param);
+
+  spr.drawLine(40+x+(sx/2)-17, 66+y+5, 40+x+(sx/2)-4, 66+y+5, TH.menu_param);
+  spr.drawLine(40+x+(sx/2)-4, 66+y+5, 40+x+(sx/2), 66+y-16+5, TH.menu_param);
+  spr.drawLine(40+x+(sx/2), 66+y-16+5, 40+x+(sx/2)+4, 66+y+5, TH.menu_param);
+  spr.drawLine(40+x+(sx/2)+4, 66+y+5, 40+x+(sx/2)+17, 66+y+5, TH.menu_param);
+}
+
+static void drawBand(int x, int y, int sx)
+{
+  drawCommon(menu[MENU_BAND], x, y, sx, true);
+
+  int count = ITEM_COUNT(bands);
+  for(int i=-2 ; i<3 ; i++)
+  {
+    if(i==0) {
+      drawZoomedMenu(bands[abs((bandIdx+count+i)%count)].bandName);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(bands[abs((bandIdx+count+i)%count)].bandName, 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawBandwidth(int x, int y, int sx)
+{
+  int count = getLastBandwidth(currentMode) + 1;
+  int idx   = bands[bandIdx].bandwidthIdx + count;
+
+  drawCommon(menu[MENU_BW], x, y, sx, true);
+
+  for(int i=-2 ; i<3 ; i++)
+  {
+    if(i==0) {
+      drawZoomedMenu(bandwidths[currentMode][abs((idx+i)%count)].desc);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(bandwidths[currentMode][abs((idx+i)%count)].desc, 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawSleepMode(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_SLEEPMODE], x, y, sx, true);
+
+  int count = ITEM_COUNT(sleepModeDesc);
+  for(int i=-2 ; i<3 ; i++)
+  {
+    if(i==0) {
+      drawZoomedMenu(sleepModeDesc[abs((sleepModeIdx+count+i)%count)]);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(sleepModeDesc[abs((sleepModeIdx+count+i)%count)], 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawUSBMode(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_USBMODE], x, y, sx, true);
+
+  int count = ITEM_COUNT(usbModeDesc);
+  for(int i=-2 ; i<3 ; i++)
+  {
+    if(i==0) {
+      drawZoomedMenu(usbModeDesc[abs((usbModeIdx+count+i)%count)]);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    // Prevent repeats for short menus
+    if (count < 5 && ((usbModeIdx+i) < 0 || (usbModeIdx+i) >= count)) {
+      continue;
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(usbModeDesc[abs((usbModeIdx+count+i)%count)], 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawTCPMode(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_TCPMODE], x, y, sx, true);
+
+  int count = ITEM_COUNT(tcpModeDesc);
+  for(int i=0 ; i<count ; i++)
+  {
+    if(i == tcpModeIdx)
+    {
+      drawZoomedMenu(tcpModeDesc[i]);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    }
+    else
+      spr.setTextColor(TH.menu_item);
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(tcpModeDesc[i], 40+x+(sx/2), 64+y+((i-tcpModeIdx)*16), FONT_SMALL);
+  }
+}
+
+static void drawBleMode(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_BLEMODE], x, y, sx, true);
+
+  int count = ITEM_COUNT(bleModeDesc);
+  for(int i=-2 ; i<3 ; i++)
+  {
+    if(i==0) {
+      drawZoomedMenu(bleModeDesc[abs((bleModeMenuIdx+count+i)%count)]);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    // Prevent repeats for short menus
+    if (count < 5 && ((bleModeMenuIdx+i) < 0 || (bleModeMenuIdx+i) >= count)) {
+      continue;
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(bleModeDesc[abs((bleModeMenuIdx+count+i)%count)], 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+#if RADIO_FW_UPDATE_MENU
+static void drawUpdateFW(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_UPDATEFW], x, y, sx, true);
+
+  for(int i=0 ; i<ITEM_COUNT(updateFwActions) ; i++)
+  {
+    if(i == updateFwIdx)
+    {
+      drawZoomedMenu(updateFwActions[i]);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    }
+    else
+      spr.setTextColor(TH.menu_item);
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(updateFwActions[i], 40+x+(sx/2), 64+y+((i-updateFwIdx)*16), FONT_SMALL);
+  }
+}
+#endif
+
+static void drawWiFiMode(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_WIFIMODE], x, y, sx, true);
+
+  int count = ITEM_COUNT(wifiMenuNames);
+  for(int i=-2 ; i<3 ; i++)
+  {
+    const char *item = wifiMenuNames[abs((wifiMenuIdx+count+i)%count)];
+    if(i==0) {
+      drawZoomedMenu(item);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(item, 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawTheme(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_THEME], x, y, sx, true);
+
+  int count = getTotalThemes();
+  for(int i=-2 ; i<3 ; i++)
+  {
+    if(i==0) {
+      drawZoomedMenu(theme[abs((themeIdx+count+i)%count)].name);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(theme[abs((themeIdx+count+i)%count)].name, 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawUILayout(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_UI], x, y, sx, true);
+
+  int count = ITEM_COUNT(uiLayoutDesc);
+  for(int i=-2 ; i<3 ; i++)
+  {
+    if(i==0) {
+      drawZoomedMenu(uiLayoutDesc[abs((uiLayoutIdx+count+i)%count)]);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    // Prevent repeats for short menus
+    if (count < 5 && ((uiLayoutIdx+i) < 0 || (uiLayoutIdx+i) >= count)) {
+      continue;
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(uiLayoutDesc[abs((uiLayoutIdx+count+i)%count)], 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawRDSMode(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_RDS], x, y, sx, true);
+
+  int count = ITEM_COUNT(rdsMode);
+  for(int i=-2 ; i<3 ; i++)
+  {
+    if(i==0) {
+      drawZoomedMenu(rdsMode[abs((rdsModeIdx+count+i)%count)].desc);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(rdsMode[abs((rdsModeIdx+count+i)%count)].desc, 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawUTCOffset(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_UTCOFFSET], x, y, sx, true);
+
+  int count = ITEM_COUNT(utcOffsets);
+  uint8_t idx = utcOffsetIdx;
+
+  for(int i=-2 ; i<3 ; i++)
+  {
+    if(i==0)
+    {
+      drawZoomedMenu(utcOffsets[abs((idx+count+i)%count)].desc);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    }
+    else
+    {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(utcOffsets[abs((idx+count+i)%count)].desc, 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawDateTimeHighlight(const char *text, uint8_t start, uint8_t length, int x, int y)
+{
+  char prefix[11];
+  char value[5];
+  snprintf(prefix, sizeof(prefix), "%.*s", start, text);
+  snprintf(value, sizeof(value), "%.*s", length, text + start);
+
+  int left = x - spr.textWidth(text, FONT_SMALL) / 2;
+  int valueX = left + spr.textWidth(prefix, FONT_SMALL);
+  int valueWidth = spr.textWidth(value, FONT_SMALL);
+
+  spr.fillRoundRect(valueX - 1, y - 8, valueWidth + 2, 16, 2, TH.menu_hl_bg);
+  spr.setTextDatum(ML_DATUM);
+  spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+  spr.drawString(value, valueX, y, FONT_SMALL);
+}
+
+static void drawDateTime(int x, int y, int sx)
+{
+  static const uint8_t starts[] = { 0, 5, 8, 0, 3, 6 };
+  static const uint8_t lengths[] = { 4, 2, 2, 2, 2, 2 };
+  char date[16];
+  char time[16];
+  char zone[14];
+  int offsetMinutes = getCurrentUTCOffset() * 15;
+  int offsetMagnitude = abs(offsetMinutes);
+
+  snprintf(zone, sizeof(zone), "(UTC%c%02d:%02d)",
+    offsetMinutes < 0? '-' : '+', offsetMagnitude / 60, offsetMagnitude % 60);
+  snprintf(date, sizeof(date), "%04u-%02u-%02u",
+    (unsigned)dateTimeYear, (unsigned)dateTimeMonth, (unsigned)dateTimeDay);
+  snprintf(time, sizeof(time), "%02u:%02u:%02u",
+    (unsigned)dateTimeHour, (unsigned)dateTimeMinute, (unsigned)dateTimeSecond);
+
+  drawCommon(settings[MENU_DATETIME], x, y, sx);
+  drawZoomedMenu(settings[MENU_DATETIME]);
+
+  int center = 40 + x + sx / 2;
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(TH.menu_item);
+  spr.drawString(date, center, 41 + y, FONT_SMALL);
+  spr.drawString(time, center, 64 + y, FONT_SMALL);
+  spr.drawString(zone, center, 91 + y, FONT_SMALL);
+
+  drawDateTimeHighlight(
+    dateTimeField <= DATETIME_DAY ? date : time,
+    starts[dateTimeField], lengths[dateTimeField], center,
+    (dateTimeField <= DATETIME_DAY ? 41 : 64) + y
+  );
+}
+
+// Popup menu of the 存储电台 screen: it sits to the right of the sidebar box.
+static void drawMemoryPopup(int x, int y, int sx)
+{
+  const int px = x + 76 + sx + 6, py = 1 + y;
+  const int pw = 160, ph = 96;
+
+  spr.fillRoundRect(px, py, pw, ph, 4, TH.menu_bg);
+  spr.drawRoundRect(px, py, pw, ph, 4, TH.menu_border);
+
+  for(int i = 0; i < MEM_MENU_COUNT; i++)
+  {
+    const int cy = py + 13 + i * 20;
+    const bool sel = (i == memMenuIdx);
+    if(sel)
+      spr.fillRoundRect(px + 6, cy - 8, pw - 12, 16, 2, TH.menu_hl_bg);
+    spr.setTextDatum(MC_DATUM);
+    spr.setTextColor(sel ? TH.text : TH.freq_hl_sel,
+                     sel ? TH.menu_hl_bg : TH.menu_bg);
+    spr.drawString(memMenuItems[i], px + pw / 2, cy, FONT_SMALL);
+  }
+}
+
+// Sub-mode hint box of 保存 / 移动, to the right of the list box.
+static void drawMemoryHint(int x, int y, int sx, const char *title,
+                           const char *hint)
+{
+  const int px = x + 76 + sx + 6, py = 1 + y;
+  const int pw = 160, ph = 56;
+
+  spr.fillRoundRect(px, py, pw, ph, 4, TH.menu_bg);
+  spr.drawRoundRect(px, py, pw, ph, 4, TH.menu_border);
+
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(TH.text, TH.menu_bg);
+  spr.drawString(title, px + pw / 2, py + 16, FONT_SMALL);
+  spr.setTextColor(TH.freq_hl_sel, TH.menu_bg);
+  spr.drawString(hint, px + pw / 2, py + 38, FONT_SMALL);
+}
+
+// 删除 confirmation: the knob picks 确认 / 取消, a click answers. 取消 is the
+// default selection, so a stray click cannot wipe a station.
+static void drawMemoryConfirm()
+{
+  const int w = 200, h = 74, x = (320 - w) / 2, y = 42;
+
+  spr.fillRoundRect(x, y, w, h, 4, TH.menu_bg);
+  spr.drawRoundRect(x, y, w, h, 4, TH.menu_border);
+
+  spr.setTextDatum(TC_DATUM);
+  spr.setTextColor(TH.menu_hdr, TH.menu_bg);
+  spr.drawString("删除电台", x + w / 2, y + 4, FONT_SMALL);
+  spr.drawFastHLine(x + 4, y + 22, w - 8, TH.menu_border);
+
+  char buf[32];
+  snprintf(buf, sizeof(buf), "槽 %02d 的电台将被删除", memoryIdx + 1);
+  spr.setTextColor(TH.text, TH.menu_bg);
+  spr.drawString(buf, x + w / 2, y + 26, FONT_SMALL);
+
+  static const char *const labels[] = { "确认", "取消" };
+  const int bw = (w - 3 * 8) / 2, bh = 18;
+  for(int i = 0; i < 2; i++)
+  {
+    const int bx = x + 8 + i * (bw + 8), by = y + 48;
+    const bool sel = (i == memConfirmIdx);
+    spr.fillRoundRect(bx, by, bw, bh, 3, sel ? TH.menu_hl_bg : TH.menu_bg);
+    spr.drawRoundRect(bx, by, bw, bh, 3, TH.menu_border);
+    spr.setTextDatum(MC_DATUM);
+    spr.setTextColor(sel ? TH.text : TH.menu_item,
+                     sel ? TH.menu_hl_bg : TH.menu_bg);
+    spr.drawString(labels[i], bx + bw / 2, by + bh / 2, FONT_SMALL);
+  }
+}
+
+// 存储电台 存储说明: a full-page document. It is drawn *instead of* the radio
+// layout (see Draw.cpp), so no frequency, S-meter, scale or status line can
+// show around or through it.
+void drawMemoryHelp()
+{
+  const int x = 2, y = 2, w = DISPLAY_WIDTH - 4, h = DISPLAY_HEIGHT - 4;
+
+  spr.fillRoundRect(x, y, w, h, 4, TH.menu_bg);
+  spr.drawRoundRect(x, y, w, h, 4, TH.menu_border);
+  spr.setTextDatum(TC_DATUM);
+  spr.setTextColor(TH.menu_hdr, TH.menu_bg);
+  spr.drawString("存储说明", x + w / 2, y + 4, FONT_SMALL);
+  spr.drawFastHLine(x + 4, y + 22, w - 8, TH.menu_border);
+
+  static const char *const lines[] =
+  {
+    "旋转：选择电台，空槽跳过",
+    "点击：退回收音机",
+    "按住0.3秒：打开右侧菜单",
+    "保存：先跳到空槽，点击保存",
+    "同频已存会提示，不重复保存",
+    "删除：弹确认框，可取消",
+    "移动：旋钮换空槽，点击确认",
+  };
+
+  spr.setTextDatum(TL_DATUM);
+  spr.setTextColor(TH.text, TH.menu_bg);
+  // 行距 17 和另外两个说明页一致：18 会让第 7 行压到下面「点击任意处关闭」。
+  for(int i = 0; i < (int)ITEM_COUNT(lines); i++)
+  {
+    spr.fillCircle(x + 8, y + 28 + i * 17 + 6, 1, TH.text);
+    spr.drawString(lines[i], x + 14, y + 28 + i * 17, FONT_SMALL);
+  }
+
+  spr.setTextColor(TH.menu_item, TH.menu_bg);
+  spr.drawString("点击任意处关闭", x + 12, y + h - 16, FONT_SMALL);
+}
+
+static void drawFreqEntry(int x, int y, int sx)
+{
+  const int bx = x + 2, by = y + 2;
+  // 高度按屏幕底部收边，保证下边框能画出来（原来固定 166 会超出屏幕被裁掉）。
+  const int bw = 76 + sx, bh = DISPLAY_HEIGHT - by - 2;
+  spr.fillRoundRect(bx, by, bw, bh, 4, TH.menu_bg);
+  spr.drawRoundRect(bx, by, bw, bh, 4, TH.menu_border);
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(TH.menu_hdr, TH.menu_bg);
+  spr.drawString("输入频率", bx + bw / 2, by + 12, FONT_SMALL);
+  spr.drawLine(bx + 1, by + 22, bx + bw - 1, by + 22, TH.menu_border);
+
+  // 已输入的数字
+  spr.setTextColor(TH.menu_item, TH.menu_bg);
+  spr.drawString(freqEntryBuf[0] ? freqEntryBuf : "----",
+                 bx + bw / 2, by + 31, FONT_SMALL);
+
+  // 解析后的频率：输入过程中实时显示，如 8810 -> 88.10M、14270 -> 14.270M
+  char preview[16];
+  freqEntryPreview(preview, sizeof(preview));
+  spr.setTextColor(TH.menu_hdr, TH.menu_bg);
+  spr.drawString(preview, bx + bw / 2, by + 46, FONT_SMALL);
+
+  const int gx = bx + 3, gy = by + 55, cw = (bw - 6) / 3, ch = 18;
+  static const char *const labels[12] =
+  { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "删", "确" };
+
+  for(int i = 0; i < FREQ_ENTRY_CELLS; i++)
+  {
+    int cx, cy, cwid;
+    if(i < 12)
+    {
+      cx = gx + (i % 3) * cw;
+      cy = gy + (i / 3) * ch;
+      cwid = cw - 1;
+    }
+    else
+    {
+      cx = gx;
+      cy = gy + 4 * ch;
+      cwid = cw * 3 - 1;
+    }
+    const bool sel = (i == freqEntrySel);
+    if(sel)
+      spr.fillRoundRect(cx + 1, cy + 1, cwid - 2, ch - 2, 2, TH.menu_hl_bg);
+    spr.setTextColor(sel ? TH.menu_hl_text : TH.menu_item,
+                     sel ? TH.menu_hl_bg : TH.menu_bg);
+    spr.drawString(i < 12 ? labels[i] : "关闭菜单",
+                   cx + cwid / 2, cy + ch / 2, FONT_SMALL);
+  }
+}
+
+static void drawMemory(int x, int y, int sx)
+{
+  char label_memory[16];
+  sprintf(label_memory, "%s%02d", menu[MENU_MEMORY], memoryIdx + 1);
+  drawCommon(label_memory, x, y, sx, true);
+
+  int count = getTotalMemories();
+  for(int i=-2 ; i<3 ; i++)
+  {
+    int j = abs((memoryIdx+count+i)%count);
+    Memory memory = getMemory(j);
+
+    // 移动电台: the station travels with the cursor. It is drawn in red at the
+    // destination slot, its old slot looks empty, and only the confirming
+    // click writes the change.
+    if(memMoveUi && memMoveFrom >= 0 && memMoveFrom != memoryIdx)
+    {
+      if(j == memMoveFrom) memory.freq = 0;
+      else if(j == memoryIdx) memory = getMemory(memMoveFrom);
+    }
+
+    char buf[16];
+    const char *text = buf;
+    const char *name = "";
+
+    // The rows show the frequency only; a station label (when one is stored)
+    // is the big text in the zoom window underneath.
+    if(!memory.freq)
+      text = "- - -";
+    else
+    {
+      if(memory.mode==FM)
+        sprintf(buf, "%3.2f %s", memory.freq / 1000000.0, bandModeDesc[memory.mode]);
+      else
+        sprintf(buf, "%5lu %s", memory.freq / 1000, bandModeDesc[memory.mode]);
+      if(memory.name[0]) name = memory.name;
+    }
+
+    const bool moving = memMoveUi && j == memoryIdx;
+
+    if(i==0) {
+      drawZoomedMenu(name[0] ? name : text);
+      spr.setTextColor(moving ? TH.text_warn : TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(text, 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+
+  char buf[24];
+  if(memSaveUi)
+  {
+    snprintf(buf, sizeof(buf), "保存到槽 %02d", memoryIdx + 1);
+    drawMemoryHint(x, y, sx, buf, "点击保存，旋钮换空槽");
+  }
+  else if(memMoveUi)
+  {
+    snprintf(buf, sizeof(buf), "移动到槽 %02d", memoryIdx + 1);
+    drawMemoryHint(x, y, sx, buf, "旋钮换空槽，点击确认");
+  }
+
+  if(memMenuUi) drawMemoryPopup(x, y, sx);
+  if(memConfirmUi) drawMemoryConfirm();
+}
+
+static void drawVolume(int x, int y, int sx)
+{
+  drawCommon(menu[MENU_VOLUME], x, y, sx);
+  drawZoomedMenu(menu[MENU_VOLUME]);
+  spr.setTextDatum(MC_DATUM);
+
+  spr.setTextColor(TH.menu_param);
+  spr.drawNumber(volume, 40+x+(sx/2), 66+y, FONT_DIGITS);
+
+  // The SI4732 RX_VOLUME register counts 0..63 in ~1 dB steps; show the
+  // resulting attenuation next to the raw level.
+  char dbBuf[24];
+  snprintf(dbBuf, sizeof(dbBuf), "-%d dB (1dB/格)", 63 - volume);
+  spr.setTextColor(TH.menu_item);
+  spr.drawString(dbBuf, 40+x+(sx/2), 100+y, FONT_SMALL);
+
+  if(muteOn(MUTE_MAIN))
+  {
+    for(int i=-3; i<4; i++)
+    {
+      spr.drawLine(40+x+(sx/2) + 30 + i, 66 + y - 30 + i, 40+x+(sx/2) - 30 + i, 66 + y + 30 + i, TH.menu_param);
+    }
+  }
+}
+
+static void drawAgc(int x, int y, int sx)
+{
+  drawCommon(menu[MENU_AGC_ATT], x, y, sx);
+  drawZoomedMenu(menu[MENU_AGC_ATT]);
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(TH.menu_param);
+
+  // G8PTN: Read back value is not used
+  // rx.getAutomaticGainControl();
+  if(!agcNdx && !agcIdx)
+  {
+    spr.setFont(&lgfx::fonts::Orbitron_Light_24);
+    spr.drawString("AGC", 40+x+(sx/2), 48+y);
+    spr.drawString("开", 40+x+(sx/2), 72+y);
+    spr.setFont(FONT_DEFAULT);
+  }
+  else
+  {
+    char text[16];
+    sprintf(text, "%2.2d", agcNdx);
+    spr.drawString(text, 40+x+(sx/2), 60+y, FONT_DIGITS);
+  }
+}
+
+static void drawSquelch(int x, int y, int sx)
+{
+  drawCommon(menu[MENU_SQUELCH], x, y, sx);
+  drawZoomedMenu(menu[MENU_SQUELCH]);
+  spr.setTextDatum(MC_DATUM);
+
+  uint8_t squelchValue = currentSquelch[currentMode] & 0x7f;
+  bool squelchParam = currentSquelch[currentMode] & 0x80;
+  if(squelchValue)
+  {
+    spr.drawNumber(squelchValue, 40+x+(sx/2), 60+y, FONT_LARGE);
+    spr.drawString(squelchParam? "dB":"dBuV", 40+x+(sx/2), 90+y, FONT_LARGE);
+  }
+  else
+  {
+    spr.drawString("关", 40+x+(sx/2), 60+y, FONT_LARGE);
+    spr.drawString(squelchParam? "(snr)":"(rssi)", 40+x+(sx/2), 90+y, FONT_LARGE);
+  }
+}
+
+static void drawSoftMuteMaxAtt(int x, int y, int sx)
+{
+  drawCommon(menu[MENU_SOFTMUTE], x, y, sx);
+  drawZoomedMenu(menu[MENU_SOFTMUTE]);
+  spr.setTextDatum(MC_DATUM);
+
+  spr.setTextColor(TH.menu_param);
+  spr.drawString("最大衰减", 40+x+(sx/2), 32+y, FONT_SMALL);
+  spr.drawNumber(softMuteMaxAttIdx, 40+x+(sx/2), 60+y, FONT_LARGE);
+  spr.drawString("dB", 40+x+(sx/2), 90+y, FONT_LARGE);
+}
+
+static void drawCal(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_CALIBRATION], x, y, sx);
+  drawZoomedMenu(settings[MENU_CALIBRATION]);
+  spr.setTextDatum(MC_DATUM);
+
+  spr.setTextColor(TH.menu_param);
+  if (currentMode == USB)
+  {
+    spr.drawString("USB", 40+x+(sx/2), 35+y, FONT_SMALL);
+    spr.drawNumber(getCurrentBand()->usbCal, 40+x+(sx/2), 65+y, FONT_LARGE);
+  }
+  else if (currentMode == LSB)
+  {
+    spr.drawString("LSB", 40+x+(sx/2), 35+y, FONT_SMALL);
+    spr.drawNumber(getCurrentBand()->lsbCal, 40+x+(sx/2), 65+y, FONT_LARGE);
+  }
+  else
+    spr.drawNumber(0, 40+x+(sx/2), 65+y, FONT_LARGE);  // Display zero or nothing for other modes
+
+  spr.drawString("Hz", 40+x+(sx/2), 95+y, FONT_LARGE);
+}
+
+// Battery divider factor, plus the voltage it currently produces so the owner
+// can trim it against a meter without leaving this screen.
+static void drawBattCal(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_BATTERYCAL], x, y, sx);
+  drawZoomedMenu(settings[MENU_BATTERYCAL]);
+  spr.setTextDatum(MC_DATUM);
+
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%.2f", batteryCalibration());
+  spr.setTextColor(TH.menu_param);
+  spr.drawString(buf, 40+x+(sx/2), 58+y, FONT_LARGE);
+
+  snprintf(buf, sizeof(buf), "%.2fV", batteryMonitor());
+  spr.setTextColor(TH.menu_item);
+  spr.drawString(buf, 40+x+(sx/2), 88+y, FONT_SMALL);
+}
+
+static void drawAvc(int x, int y, int sx)
+{
+  drawCommon(menu[MENU_AVC], x, y, sx);
+  drawZoomedMenu(menu[MENU_AVC]);
+  spr.setTextDatum(MC_DATUM);
+
+  spr.setTextColor(TH.menu_param);
+  if(isSSB() && ssbAvcHold)
+  {
+    spr.drawString("保持", 40+x+(sx/2), 60+y, FONT_LARGE);
+    return;
+  }
+  spr.drawString("最大增益", 40+x+(sx/2), 32+y, FONT_SMALL);
+
+  // Only show AVC for AM and SSB modes
+  if(currentMode!=FM)
+  {
+    int currentAvc = isSSB()? SsbAvcIdx : AmAvcIdx;
+    spr.drawNumber(currentAvc, 40+x+(sx/2), 60+y, FONT_LARGE);
+    spr.drawString("dB", 40+x+(sx/2), 90+y, FONT_LARGE);
+  }
+}
+
+static void drawFmRegion(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_FM_REGION], x, y, sx, true);
+
+  int count = ITEM_COUNT(fmRegions);
+  for(int i=-2 ; i<3 ; i++)
+  {
+    if(i==0) {
+      drawZoomedMenu(fmRegions[abs((FmRegionIdx+count+i)%count)].desc);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    // Prevent repeats for short menus
+    if (count < 5 && ((FmRegionIdx+i) < 0 || (FmRegionIdx+i) >= count)) {
+      continue;
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(fmRegions[abs((FmRegionIdx+count+i)%count)].desc, 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawFmStereo(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_FM_STEREO], x, y, sx, true);
+
+  int count = ITEM_COUNT(fmStereoDesc);
+  for(int i=-2 ; i<3 ; i++)
+  {
+    if(i==0) {
+      drawZoomedMenu(fmStereoDesc[abs((fmStereoIdx+count+i)%count)]);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    } else {
+      spr.setTextColor(TH.menu_item);
+    }
+
+    // Prevent repeats for short menus
+    if (count < 5 && ((fmStereoIdx+i) < 0 || (fmStereoIdx+i) >= count)) {
+      continue;
+    }
+
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(fmStereoDesc[abs((fmStereoIdx+count+i)%count)], 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawDspPatches(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_DSP_PATCHES], x, y, sx, true);
+  uint8_t slots[PATCH_SET_COUNT + 1], selected;
+  uint8_t count = dspPatchSlots(slots, selected);
+  for(int i = -2; i < 3; i++)
+  {
+    int item = selected + i;
+    if(item < 0 || item >= count) continue;
+    uint8_t slot = slots[item];
+    if(i == 0)
+    {
+      drawZoomedMenu(patchSetNames[slot]);
+      spr.setTextColor(TH.menu_hl_text, TH.menu_hl_bg);
+    }
+    else spr.setTextColor(TH.menu_item);
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(patchSetNames[slot], 40+x+(sx/2), 64+y+(i*16), FONT_SMALL);
+  }
+}
+
+static void drawBrt(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_BRIGHTNESS], x, y, sx);
+  drawZoomedMenu(settings[MENU_BRIGHTNESS]);
+  spr.setTextDatum(MC_DATUM);
+
+  spr.setTextColor(TH.menu_param);
+  spr.drawNumber(currentBrt, 40+x+(sx/2), 60+y, FONT_LARGE);
+}
+
+static void drawOffTimer(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_OFFTIMER], x, y, sx);
+  drawZoomedMenu(settings[MENU_OFFTIMER]);
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(TH.menu_param);
+  // Show the live countdown, so the menu reads like a clock instead of a
+  // fixed duration that never seems to move.
+  uint16_t minutes = offTimerRemainingMinutes();
+  char text[16];
+  if(minutes) snprintf(text, sizeof(text), "%u", minutes);
+  else strlcpy(text, "关", sizeof(text));
+  spr.drawString(text, 40+x+(sx/2), 60+y, FONT_LARGE);
+  if(minutes) spr.drawString("分", 40+x+(sx/2), 88+y, FONT_SMALL);
+}
+
+static void drawStandbyTimer(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_STANDBYTIMER], x, y, sx);
+  drawZoomedMenu(settings[MENU_STANDBYTIMER]);
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(TH.menu_param);
+  uint16_t minutes = standbyTimerRemainingMinutes();
+  char text[16];
+  if(minutes) snprintf(text, sizeof(text), "%u", minutes);
+  else strlcpy(text, "关", sizeof(text));
+  spr.drawString(text, 40+x+(sx/2), 60+y, FONT_LARGE);
+  if(minutes) spr.drawString("分", 40+x+(sx/2), 88+y, FONT_SMALL);
+}
+
+static void drawSleep(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_SLEEP], x, y, sx);
+  drawZoomedMenu(settings[MENU_SLEEP]);
+  spr.setTextDatum(MC_DATUM);
+
+  spr.setTextColor(TH.menu_param);
+  if(currentSleep)
+  {
+    spr.drawNumber(currentSleep, 40+x+(sx/2), 60+y, FONT_LARGE);
+    spr.drawString("秒", 40+x+(sx/2), 88+y, FONT_SMALL);
+  }
+  else
+    spr.drawString("关", 40+x+(sx/2), 60+y, FONT_LARGE);
+}
+
+static void drawZoom(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_ZOOM], x, y, sx);
+  drawZoomedMenu(settings[MENU_ZOOM]);
+  spr.setTextDatum(MC_DATUM);
+
+  spr.setTextColor(TH.menu_param);
+  spr.drawString(zoomMenu ? "开" : "关", 40+x+(sx/2), 60+y, FONT_LARGE);
+}
+
+static void drawScrollDir(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_SCROLL], x, y, sx);
+  drawZoomedMenu(settings[MENU_SCROLL]);
+
+  spr.fillRect(37+x+(sx/2), 45+y, 5, 40, TH.menu_param);
+  if(scrollDirection>0)
+    spr.fillTriangle(39+x+(sx/2)-5, 45+y, 39+x+(sx/2)+5, 45+y, 39+x+(sx/2), 45+y-5, TH.menu_param);
+  else
+    spr.fillTriangle(39+x+(sx/2)-5, 85+y, 39+x+(sx/2)+5, 85+y, 39+x+(sx/2), 85+y+5, TH.menu_param);
+}
+
+static void drawEncoder(int x, int y, int sx)
+{
+  drawCommon(settings[MENU_ENCODER], x, y, sx);
+  drawZoomedMenu(settings[MENU_ENCODER]);
+
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(TH.menu_param);
+  spr.drawString(encoderHalfStep ? "30定位" : "20定位", 40+x+(sx/2), 58+y, FONT_LARGE);
+  spr.setTextColor(TH.menu_item);
+  spr.drawString(encoderHalfStep ? "15脉冲" : "20脉冲", 40+x+(sx/2), 88+y, FONT_SMALL);
+}
+
+static void drawInfo(int x, int y, int sx)
+{
+  char text[16];
+
+  // Info box
+  spr.setTextDatum(ML_DATUM);
+  spr.setTextColor(TH.box_text);
+  spr.fillRoundRect(x, 1+y, 76+sx, 110, 4, TH.box_bg);
+  spr.drawRoundRect(x, 1+y, 76+sx, 110, 4, TH.box_border);
+
+  spr.drawString("步进:", 6+x, 64+y+(-3*16), FONT_SMALL);
+  spr.drawString(getCurrentStep()->desc, 48+x, 64+y+(-3*16), FONT_SMALL);
+
+  spr.drawString("带宽:", 6+x, 64+y+(-2*16), FONT_SMALL);
+  spr.drawString(getCurrentBandwidth()->desc, 48+x, 64+y+(-2*16), FONT_SMALL);
+
+  if(!agcNdx && !agcIdx)
+  {
+    spr.drawString("AGC:", 6+x, 64+y+(-1*16), FONT_SMALL);
+    spr.drawString("开", 48+x, 64+y+(-1*16), FONT_SMALL);
+  }
+  else
+  {
+    sprintf(text, "%2.2d", agcNdx);
+    spr.drawString("衰减:", 6+x, 64+y+(-1*16), FONT_SMALL);
+    spr.drawString(text, 48+x, 64+y+(-1*16), FONT_SMALL);
+  }
+
+  spr.drawString("音量:", 6+x, 64+y+(0*16), FONT_SMALL);
+  if(muteOn(MUTE_MAIN) || muteOn(MUTE_SQUELCH))
+  {
+    spr.setTextColor(TH.box_off_text, TH.box_off_bg);
+    sprintf(text, muteOn(MUTE_MAIN) ? "静音" : "%d/sq", volume);
+    spr.drawString(text, 48+x, 64+y+(0*16), FONT_SMALL);
+    spr.setTextColor(TH.box_text);
+  }
+  else
+  {
+    spr.setTextColor(TH.box_text);
+    spr.drawNumber(volume, 48+x, 64+y+(0*16), FONT_SMALL);
+  }
+
+  // Draw RDS PI code, if present
+  uint16_t piCode = getRdsPiCode();
+  if(piCode && currentMode == FM)
+  {
+    sprintf(text, "%04X", piCode);
+    spr.drawString("PI:", 6+x, 64+y + (1*16), FONT_SMALL);
+    spr.drawString(text, 48+x, 64+y + (1*16), FONT_SMALL);
+  }
+  else
+  {
+    spr.drawString("AVC:", 6+x, 64+y + (1*16), FONT_SMALL);
+
+    if(currentMode==FM)
+      sprintf(text, "n/a");
+    else if(isSSB() && ssbAvcHold)
+      sprintf(text, "保持");
+    else if(isSSB())
+      sprintf(text, "%2.2ddB", SsbAvcIdx);
+    else
+      sprintf(text, "%2.2ddB", AmAvcIdx);
+
+    spr.drawString(text, 48+x, 64+y + (1*16), FONT_SMALL);
+  }
+
+  // One line only has room for one item, so everything that is running takes
+  // turns: both countdowns and the clock. With a single item there is nothing
+  // to rotate, so the line stays steady instead of blinking.
+  const char *clock = clockGet();
+  uint16_t offMinutes = offTimerRemainingMinutes();
+  uint16_t stbyMinutes = standbyTimerRemainingMinutes();
+  uint8_t slots = (offMinutes ? 1 : 0) + (stbyMinutes ? 1 : 0) + (clock ? 1 : 0);
+  uint8_t slot = slots ? (uint8_t)((millis() / BACKGROUND_REFRESH_TIME) % slots) : 0;
+  uint8_t pick = 0xFF; // 0xFF: nothing to show
+  uint8_t position = 0;
+  if(offMinutes)  { if(slot == position) pick = 0; position++; }
+  if(stbyMinutes) { if(slot == position) pick = 1; position++; }
+  if(clock && slot == position) pick = 2;
+
+  if(pick == 0 || pick == 1)
+  {
+    uint16_t countdown = pick == 0 ? offMinutes : stbyMinutes;
+    snprintf(text, sizeof(text), "%02u:%02u", countdown / 60, countdown % 60);
+    spr.drawString(pick == 0 ? "Zzz:" : "待机:", 6+x, 64+y+(2*16), FONT_SMALL);
+    spr.drawString(text, 48+x, 64+y+(2*16), FONT_SMALL);
+  }
+  else if(pick == 2)
+  {
+    uint16_t year;
+    uint8_t month, day, weekday;
+    char date[6];
+    const char *label = "时间:";
+
+    if(clockGetDate(&year, &month, &day, &weekday))
+    {
+      if(month > 12 || day > 31) return;
+      sprintf(date, "%02d.%02d", month, day);
+      label = date;
+    }
+
+    spr.drawString(label, 6+x, 64+y+(2*16), FONT_SMALL);
+    spr.drawString(clock, 48+x, 64+y+(2*16), FONT_SMALL);
+  }
+}
+
+//
+// Draw side bar (menu or information)
+//
+void drawSideBar(uint16_t cmd, int x, int y, int sx)
+{
+  if(sleepOn()) return;
+
+  switch(cmd)
+  {
+    case CMD_MENU:       drawMenu(x, y, sx);       break;
+    case CMD_SETTINGS:   drawSettings(x, y, sx);   break;
+    case CMD_MODE:       drawMode(x, y, sx);       break;
+    case CMD_STEP:       drawStep(x, y, sx);       break;
+    case CMD_SEEK:       drawSeek(x, y, sx);       break;
+    case CMD_SCAN:       drawScan(x, y, sx);       break;
+    case CMD_BAND:       drawBand(x, y, sx);       break;
+    case CMD_BANDWIDTH:  drawBandwidth(x, y, sx);  break;
+    case CMD_THEME:      drawTheme(x, y, sx);      break;
+    case CMD_UI:         drawUILayout(x, y, sx);   break;
+    case CMD_VOLUME:     drawVolume(x, y, sx);     break;
+    case CMD_AGC:        drawAgc(x, y, sx);        break;
+    case CMD_SOFTMUTE:   drawSoftMuteMaxAtt(x, y, sx);break;
+    case CMD_CAL:        drawCal(x, y, sx);        break;
+    case CMD_BATTCAL:    drawBattCal(x, y, sx);    break;
+    case CMD_AVC:        drawAvc(x, y, sx);        break;
+    case CMD_FM_REGION:  drawFmRegion(x, y, sx);   break;
+    case CMD_FM_STEREO:  drawFmStereo(x, y, sx);   break;
+    case CMD_DSP_PATCHES: drawDspPatches(x, y, sx); break;
+    case CMD_BRT:        drawBrt(x, y, sx);        break;
+    case CMD_RDS:        drawRDSMode(x, y, sx);    break;
+    case CMD_MEMORY:     drawMemory(x, y, sx);     break;
+    case CMD_FREQENTRY:  drawFreqEntry(x, y, sx);  break;
+    case CMD_OFFTIMER:   drawOffTimer(x, y, sx);   break;
+    case CMD_STBYTIMER:  drawStandbyTimer(x, y, sx);break;
+    case CMD_SLEEP:      drawSleep(x, y, sx);      break;
+    case CMD_SLEEPMODE:  drawSleepMode(x, y, sx);  break;
+    case CMD_USBMODE:    drawUSBMode(x, y, sx);    break;
+    case CMD_TCPMODE:    drawTCPMode(x, y, sx);    break;
+    case CMD_BLEMODE:    drawBleMode(x, y, sx);    break;
+    case CMD_WIFIMODE:   drawWiFiMode(x, y, sx);   break;
+    case CMD_RADIO:      drawRadioMenu(x, y, sx);  break;
+#if RADIO_FW_UPDATE_MENU
+    case CMD_UPDATEFW:   drawUpdateFW(x, y, sx);   break;
+#endif
+    case CMD_ZOOM:       drawZoom(x, y, sx);       break;
+    case CMD_SCROLL:     drawScrollDir(x, y, sx);  break;
+    case CMD_ENCODER:    drawEncoder(x, y, sx);    break;
+    case CMD_UTCOFFSET:  drawUTCOffset(x, y, sx);  break;
+    case CMD_DATETIME:   drawDateTime(x, y, sx);   break;
+    case CMD_SQUELCH:    drawSquelch(x, y, sx);    break;
+    default:             drawInfo(x, y, sx);       break;
+  }
+}

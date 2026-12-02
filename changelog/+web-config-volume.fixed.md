@@ -1,0 +1,1 @@
+The 设置 web page showed a garbage number (e.g. -1515870811) in the 音量 field: the page read an uninitialised local variable instead of the receiver volume. It now shows the live volume, and the factory default volume is 22 instead of 20.

@@ -62,6 +62,7 @@ const (
 	wmSetText    = 0x000C
 	emSetSel     = 0x00B1 // Edit 消息：设置选中区（配合 emReplaceSel 增量追加）
 	emReplaceSel = 0x00C2 // Edit 消息：替换选中区为新文本（只动末尾，不全量重写）
+	emLimitText  = 0x00C5 // Edit 消息：限制最大字符数（防止用户输入/粘贴超长文本卡死）
 	wmSetIcon    = 0x0080
 	wmPaste      = 0x0302      // Edit 粘贴消息（Ctrl+V 和右键菜单粘贴都会触发）
 	enChange     = 0x0300      // Edit 内容变化通知
@@ -169,7 +170,7 @@ var (
 	inputProcCB   = syscall.NewCallback(inputWndProc)
 
 	// buildVer 编译时刻时间戳：显示在标题栏，用来确认运行的是不是最新 exe
-	buildVer = "v1745"
+	buildVer = "v1747"
 
 	keywordsFull  string // 粘贴的大文本完整内容留这里（输入框只放预览，防卡）
 	keywordsValid bool   // 粘贴后未再手动编辑
@@ -265,6 +266,9 @@ func wndProc(hwnd uintptr, m uint32, wParam, lParam uintptr) uintptr {
 			prev, _, _ := procGetWindowLongPtr.Call(uintptr(h), gwlpWndProc)
 			origInputProc = prev
 			procSetWindowLongPtr.Call(uintptr(h), gwlpWndProc, inputProcCB)
+			// 硬限制输入框最多 2048 个字符：拖放/IME/程序化输入都无法塞入长文本，
+			// 从根本上杜绝“点一下输入框就卡死”（Win32 Edit 长文本点击定位平方级耗时）。
+			procSendMessage.Call(uintptr(h), emLimitText, uintptr(maxKeywordsInEdit), 0)
 		}
 		return 0
 	case wmCommand:
@@ -707,22 +711,27 @@ func getClipboardText() string {
 
 // inputWndProc 关键词输入框的子类过程：大于 16KB 的粘贴改走“完整内容留内存 +
 // 输入框只放预览”的防卡通道，直接吞掉消息不让 Edit 控件自己粘（那会卡主线程）。
+// maxKeywordsInEdit 关键词输入框允许直接存放的最大字节数。
+// Win32 Edit 对长文本的点击定位、光标移动、重绘都是平方级耗时——用户反馈
+// “点一下搜索框就未响应”，正是输入框里被塞进大文本后点击定位卡死。
+// 关键词本来就应该是短词（每行一个），把上限压到 2KB，超出的完整内容留内存。
+const maxKeywordsInEdit = 2 * 1024
+
 func inputWndProc(h uintptr, m uint32, w, l uintptr) uintptr {
 	if m == wmPaste {
 		txt := getClipboardText()
-		if len(txt) > 16*1024 {
+		if len(txt) > maxKeywordsInEdit {
 			if len(txt) > 2*1024*1024 {
 				setStatus("剪贴板内容过大（超过 2MB），已拒绝粘贴以防卡死。")
 				return 0
 			}
 			keywordsFull = txt
 			// setText 会触发 EN_CHANGE 清掉 keywordsValid，所以之后置回。
-			// 用 previewHead 严格截断到 8KB（关键词从第一行开始，保留头部），
-			// 不再把超长文本整段塞进 Edit 控件导致 UI 卡死。
-			setText(syscall.Handle(h), previewHead(txt, maxSingleLog))
+			// 预览压到 1KB：关键词框只放极短预览，点击/编辑不可能卡。
+			setText(syscall.Handle(h), previewHead(txt, 1024))
 			keywordsValid = true
-			setStatus(fmt.Sprintf("已粘贴大文本（%d 字节）：完整内容参与搜索，输入框仅显示预览。", len(txt)))
-			return 0
+			setStatus(fmt.Sprintf("已粘贴大文本（%d 字节）：完整内容参与搜索，输入框仅显示短预览。", len(txt)))
+			return 0 // 吞掉消息，不让 Edit 控件自己粘长文本（那会卡主线程）
 		}
 	}
 	r, _, _ := procCallWindowProc.Call(origInputProc, h, uintptr(m), w, l)

@@ -20,6 +20,7 @@
 
 输出（默认写到 ./output/）：
   report.html   自包含静态报告，双击即可打开，带标题/链接/筛选/电台播放
+  report.txt    纯文本清单，记事本直接看（带标题/链接/来源/简介）
   report.json   原始数据
   report.csv    Excel 可打开的表格
 
@@ -247,6 +248,52 @@ def write_json_csv(items, outdir):
     return jpath, cpath
 
 
+def write_txt(items, outdir, desc):
+    """导出纯文本清单：按类型分组，带序号/标题/链接/来源/简介。
+    utf-8-sig 带 BOM，Windows 记事本双击不乱码。"""
+    path = os.path.join(outdir, "report.txt")
+    kind_name = {"radio": "电台", "blog": "博客", "web": "网页"}
+    groups = {}
+    for it in items:
+        groups.setdefault(it.get("kind", "web"), []).append(it)
+
+    lines = []
+    lines.append("=" * 60)
+    lines.append("全网搜索 · 电台与博客/网页")
+    lines.append(desc)
+    lines.append("共 %d 条结果" % len(items))
+    lines.append("=" * 60)
+    lines.append("")
+    for kind in ("radio", "blog", "web"):
+        group = groups.get(kind, [])
+        if not group:
+            continue
+        lines.append("【%s】 %d 条" % (kind_name.get(kind, kind), len(group)))
+        lines.append("-" * 60)
+        for i, it in enumerate(group, 1):
+            title = it.get("crawled_title") or it.get("title", "")
+            url = it.get("url", "")
+            source = it.get("source", "")
+            snippet = it.get("crawled_desc") or it.get("snippet", "") or ""
+            snippet = re.sub(r"\s+", " ", snippet).strip()
+            lines.append("%d. %s" % (i, title))
+            lines.append("   链接: %s" % url)
+            meta = "   来源: %s" % source
+            if kind == "radio":
+                country = it.get("meta", {}).get("country", "")
+                if country:
+                    meta += " ｜ 国家: %s" % country
+            lines.append(meta)
+            if snippet:
+                lines.append("   简介: %s" % snippet)
+            lines.append("")
+        lines.append("")
+
+    with open(path, "w", encoding="utf-8-sig") as f:
+        f.write("\n".join(lines))
+    return path
+
+
 HTML_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -391,10 +438,12 @@ def crawl(kwargs):
     items = dedupe(all_items)
     os.makedirs(kwargs.outdir, exist_ok=True)
     j, c = write_json_csv(items, kwargs.outdir)
-    h = write_html(items, kwargs.outdir, "关键词: %s ｜ 抓取时间: %s ｜ 代理: %s" % (
-        ", ".join(kwargs.keywords) or "默认", datetime.now().strftime("%Y-%m-%d %H:%M:%S"), proxy or "直连"))
+    desc = "关键词: %s ｜ 抓取时间: %s ｜ 代理: %s" % (
+        ", ".join(kwargs.keywords) or "默认", datetime.now().strftime("%Y-%m-%d %H:%M:%S"), proxy or "直连")
+    h = write_html(items, kwargs.outdir, desc)
+    t = write_txt(items, kwargs.outdir, desc)
     print("\n[完成] 共 %d 条结果" % len(items))
-    for p in (h, j, c):
+    for p in (t, h, j, c):
         print("  -> %s" % p)
     return items
 

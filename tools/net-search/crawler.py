@@ -41,7 +41,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
-PROXY = "http://127.0.0.1:7890"
+PROXY = ""  # 默认留空：跟随系统代理（urllib 自动读系统/环境变量代理）；没开代理则直连
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
 
@@ -341,9 +341,11 @@ def write_html(items, outdir, desc):
 def crawl(kwargs):
     proxy = kwargs.proxy
     if proxy and not proxy_works(proxy):
-        print("[!] 代理 %s 连接失败（本机可能没开飞机 / 端口不对），已自动改用直连。" % proxy, file=sys.stderr)
-        print("[!] 直连能搜国内源；境外源需在本机开飞机，并在界面填实际代理地址。", file=sys.stderr)
+        print("[!] 代理 %s 连接失败，已自动改用直连（能搜到什么就显示什么）。" % proxy, file=sys.stderr)
         proxy = None
+    if not proxy:
+        # 留空 = 跟随系统代理：Windows 系统代理 / 环境变量里有代理就自动走，没有就直连。
+        print("[*] 未指定代理，跟随系统网络（你若已开系统级飞机则自动走代理，否则直连）。", file=sys.stderr)
     opener = build_opener(proxy)
     keywords = list(kwargs.keywords)
     if kwargs.keyword_file:
@@ -420,7 +422,7 @@ def main():
     ap.add_argument("--engines", nargs="+", default=["bing", "baidu"], choices=["bing", "baidu"])
     ap.add_argument("--mode", choices=["all", "web", "blog", "radio"], default="all")
     ap.add_argument("--radio-only", action="store_true", help="等价于 --mode radio")
-    ap.add_argument("--proxy", default=PROXY, help="代理地址（默认 %s，传空串则直连）" % PROXY)
+    ap.add_argument("--proxy", default=PROXY, help="代理地址（默认留空=跟随系统网络；填了则用指定代理）")
     ap.add_argument("--workers", type=int, default=10, help="抓标题并发数（默认 10）")
     ap.add_argument("--no-fetch-title", action="store_true", help="跳过打开页面抓真实标题（更快）")
     ap.add_argument("--fetch-max", type=int, default=40, help="每关键词最多抓多少个页面标题（默认 40）")

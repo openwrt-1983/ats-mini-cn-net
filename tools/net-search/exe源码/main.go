@@ -166,7 +166,7 @@ var (
 	inputProcCB   = syscall.NewCallback(inputWndProc)
 
 	// buildVer 编译时刻时间戳：显示在标题栏，用来确认运行的是不是最新 exe
-	buildVer = "v1733"
+	buildVer = "v1736"
 
 	keywordsFull  string // 粘贴的大文本完整内容留这里（输入框只放预览，防卡）
 	keywordsValid bool   // 粘贴后未再手动编辑
@@ -351,8 +351,8 @@ func createControls(parent uintptr) {
 	addStatic(parent, "（all/web/blog/radio）", 136, 122, 160, 22, 0)
 	addStatic(parent, "每引擎条数：", 300, 122, 92, 22, 0)
 	addEdit(parent, "10", idLimit, 396, 118, 54, 24, false, false)
-	addStatic(parent, "代理(没开飞机请清空)：", 462, 122, 150, 22, 0)
-	addEdit(parent, "http://127.0.0.1:7890", idProxy, 614, 118, 136, 24, false, false)
+	addStatic(parent, "代理(留空=跟随系统)：", 462, 122, 150, 22, 0)
+	addEdit(parent, "", idProxy, 614, 118, 136, 24, false, false)
 
 	addButton(parent, "开始搜索", idStart, 14, 154, 130, 34)
 	addButton(parent, "打开报告", idOpen, 154, 154, 110, 34)

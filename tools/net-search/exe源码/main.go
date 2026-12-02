@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -58,6 +59,8 @@ const (
 	wmGetText    = 0x000D
 	wmGetTextLen = 0x000E
 	wmSetText    = 0x000C
+	emSetSel     = 0x00B1 // Edit 消息：设置选中区（配合 emReplaceSel 增量追加）
+	emReplaceSel = 0x00C2 // Edit 消息：替换选中区为新文本（只动末尾，不全量重写）
 	wmSetIcon    = 0x0080
 	wmAppLog     = 0x8001 // 有日志待取（信号，内容走 channel）
 	wmAppDone    = 0x8002 // 搜索完成
@@ -151,7 +154,13 @@ var (
 	logCh      = make(chan string, 1000)
 	statusCh   = make(chan string, 64)
 	mainHwnd   uintptr
+	logBytes   int // 日志框当前累计字节数（超限后截断重建，防 UI 线程卡死）
 )
+
+// maxLogBytes 日志框最多保留的字节数。照搬频道转换器的修复经验：
+// Win32 Edit 控件塞入文字耗时接近平方级，文本越长越容易把 UI 线程堵成“未响应”。
+// 超过上限就截断重建，只保留尾部最新内容（完整日志仍在报告/stdout，不影响功能）。
+const maxLogBytes = 32 * 1024
 
 func main() {
 	h, _, _ := procGetModuleHandle.Call(0)
@@ -202,6 +211,7 @@ func main() {
 	go func() {
 		if err := ensurePython(); err != nil {
 			logCh <- "[错误] 解压内置 Python 失败：" + err.Error()
+			procPostMessage.Call(mainHwnd, wmAppLog, 0, 0) // 失败也要通知 UI 刷新
 		} else {
 			logCh <- "内置环境就绪（Python 3.12）。可以开始搜索。"
 			procPostMessage.Call(mainHwnd, wmAppLog, 0, 0)
@@ -345,14 +355,40 @@ func setStatus(s string) {
 	}
 }
 
+// clipUTF8 按 UTF-8 字符边界截断到 maxLogBytes，避免截出半个汉字（照搬频道转换器 previewOf）。
+func clipUTF8(s string) string {
+	if len(s) <= maxLogBytes {
+		return s
+	}
+	cut := s[len(s)-maxLogBytes:] // 保留尾部最新内容
+	for len(cut) > 0 && !utf8.RuneStart(cut[0]) {
+		cut = cut[1:]
+	}
+	return "……（日志过长，仅显示最新部分）\r\n" + cut
+}
+
+// appendLog 增量追加日志，绝不 getText+setText 全量重写——
+// 那是频道转换器踩过的坑：Win32 Edit 塞文字接近平方级，日志越长越卡，最终“未响应”。
 func appendLog(s string) {
-	if h, ok := controls[idLog]; ok {
-		prev := getText(h)
-		if prev == "" {
-			setText(h, s)
-		} else {
-			setText(h, prev+"\r\n"+s)
-		}
+	h, ok := controls[idLog]
+	if !ok {
+		return
+	}
+	s = clipUTF8(s)
+	if s == "" {
+		return
+	}
+	if logBytes+len(s) > maxLogBytes {
+		// 累计超限：一次性重建为尾部内容（低频，不会持续卡住）
+		prev := getText(h) + "\r\n" + s
+		setText(h, clipUTF8(prev))
+		logBytes = len(getText(h))
+	} else {
+		// 常规：把光标移到末尾，只替换末尾选中区（O(1)，不重写整个文本框）
+		procSendMessage.Call(uintptr(h), emSetSel, ^uintptr(0), ^uintptr(0))
+		p, _ := syscall.UTF16PtrFromString(s)
+		procSendMessage.Call(uintptr(h), emReplaceSel, 0, uintptr(unsafe.Pointer(p)))
+		logBytes += len(s)
 	}
 }
 
@@ -361,6 +397,7 @@ func handleClick(hwnd uintptr, id int) {
 	case idClear:
 		if h, ok := controls[idLog]; ok {
 			setText(h, "")
+			logBytes = 0
 		}
 	case idOpen:
 		if reportPath != "" {
@@ -498,7 +535,12 @@ func runCrawler(hwnd uintptr, keywords, mode, limit, proxy string) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
 	combined, exErr := cmd.CombinedOutput()
 	if len(combined) > 0 {
-		logCh <- string(combined)
+		// 源头截断：爬虫输出可能很大，限制进入 UI 消息通道的体积
+		out := string(combined)
+		if len(out) > maxLogBytes {
+			out = "...(爬虫输出过长，日志框仅显示最新部分)...\r\n" + out[len(out)-maxLogBytes:]
+		}
+		logCh <- out
 		notifyLog()
 	}
 	if ctx.Err() == context.DeadlineExceeded {

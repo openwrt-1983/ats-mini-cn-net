@@ -1,26 +1,25 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-全网爬虫 · 电台与博客/网页标题链接采集器
+全网爬虫 · 电台与播客采集器
 =========================================
-和网页版的区别：本程序不在浏览器里发请求（没有 CORS 限制），而是本机 Python
-直接跑：搜索引擎找到 URL -> 逐个打开页面抓取真实 <title> -> 汇总导出。
+只做两件事：搜全球网络电台、搜全球播客节目。不再掺入搜索引擎的网页结果。
 
-数据源：
-  1) Bing    全网网页 / 博客
-  2) 百度    中文补充
-  3) Radio Browser 全球电台库（5 万+ 台）
+数据源（都是专门的开放 API，不是拿网页搜索凑数）：
+  1) Radio Browser  全球网络电台库（几万台，返回真实音频流地址）
+  2) Apple Podcasts 播客搜索 API（免费、无需 key，返回 RSS 订阅地址）
 
-所有出站请求走本机「飞机」代理 127.0.0.1:7890。
+代理：默认跟随系统网络（系统/环境变量里有代理就走，没有就直连）；
+      也可用 --proxy 手动指定。
 
 用法：
-  python3 crawler.py -k "ESP32 收音机" "AI 博客" -n 15
-  python3 crawler.py -f keywords.txt -n 20 --all --workers 12
-  python3 crawler.py -k "Jazz" --radio-only -n 30 -o my_report
+  python3 crawler.py -k "Jazz" "郭德纲" -n 20
+  python3 crawler.py -k "新闻" --mode radio -n 30
+  python3 crawler.py -f keywords.txt --mode podcast -o my_report
 
 输出（默认写到 ./output/）：
-  report.html   自包含静态报告，双击即可打开，带标题/链接/筛选/电台播放
-  report.txt    纯文本清单，记事本直接看（带标题/链接/来源/简介）
+  report.html   自包含静态报告：筛选、电台直接播放、播客 RSS 链接
+  report.txt    纯文本清单：记事本直接看（标题/链接/RSS/作者/简介）
   report.json   原始数据
   report.csv    Excel 可打开的表格
 
@@ -184,6 +183,42 @@ def search_radio(opener, q, limit):
     return out
 
 
+def search_podcast(opener, q, limit):
+    """Apple Podcasts 搜索 API：免费、无需 key，返回播客节目和它的 RSS 订阅地址。"""
+    term = (q or "").strip() or "podcast"   # 没给关键词就用通用词，避免空查询
+    params = {"term": term, "entity": "podcast", "limit": str(max(1, min(int(limit), 200)))}
+    url = "https://itunes.apple.com/search?" + urllib.parse.urlencode(params)
+    try:
+        raw, _, _ = fetch(opener, url, timeout=25)
+        data = json.loads(raw).get("results", [])
+    except Exception as e:
+        print("    [!] 播客搜索失败: %s" % str(e)[:80], file=sys.stderr)
+        return []
+    out = []
+    for r in data:
+        feed = (r.get("feedUrl") or "").strip()
+        page = (r.get("collectionViewUrl") or "").strip()
+        title = (r.get("collectionName") or "").strip()
+        if not title:
+            continue
+        desc = re.sub(r"\s+", " ", strip_tags(r.get("description") or "")).strip()
+        out.append({
+            "title": title,
+            "url": page or feed,
+            "snippet": desc[:180],
+            "meta": {
+                "feed": feed,                                  # RSS 订阅地址（ESP32 播客用这个）
+                "author": (r.get("artistName") or "").strip(),
+                "category": (r.get("primaryGenreName") or "").strip(),
+                "episodes": r.get("trackCount") or 0,
+                "artwork": (r.get("artworkUrl600") or r.get("artworkUrl100") or "").strip(),
+            },
+            "source": "Apple Podcasts",
+            "kind": "podcast",
+        })
+    return out
+
+
 # ---------- 核心爬虫：打开页面抓真实标题 ----------
 
 TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.S | re.I)
@@ -235,55 +270,68 @@ def write_json_csv(items, outdir):
     cpath = os.path.join(outdir, "report.csv")
     with open(cpath, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["类型", "标题", "链接", "来源", "国家/标签", "简介"])
+        w.writerow(["类型", "标题", "链接", "来源", "国家/作者", "RSS订阅地址", "简介"])
         for it in items:
+            meta = it.get("meta", {})
+            extra = meta.get("country", "") if it.get("kind") == "radio" else meta.get("author", "")
             w.writerow([
-                it.get("kind", "web"),
-                it.get("crawled_title") or it.get("title", ""),
+                it.get("kind", "radio"),
+                it.get("title", ""),
                 it.get("url", ""),
                 it.get("source", ""),
-                (it.get("meta", {}).get("country", "") if it.get("kind") == "radio" else ""),
-                it.get("crawled_desc") or it.get("snippet", ""),
+                extra,
+                meta.get("feed", "") if it.get("kind") == "podcast" else "",
+                it.get("snippet", ""),
             ])
     return jpath, cpath
 
 
 def write_txt(items, outdir, desc):
-    """导出纯文本清单：按类型分组，带序号/标题/链接/来源/简介。
+    """导出纯文本清单：只分「电台 / 播客」两组，带 RSS 地址。
     utf-8-sig 带 BOM，Windows 记事本双击不乱码。"""
     path = os.path.join(outdir, "report.txt")
-    kind_name = {"radio": "电台", "blog": "博客", "web": "网页"}
+    kind_name = {"radio": "电台", "podcast": "播客"}
     groups = {}
     for it in items:
-        groups.setdefault(it.get("kind", "web"), []).append(it)
+        groups.setdefault(it.get("kind", "radio"), []).append(it)
 
     lines = []
-    lines.append("=" * 60)
-    lines.append("全网搜索 · 电台与博客/网页")
+    lines.append("=" * 64)
+    lines.append("全网搜索 · 电台与播客")
     lines.append(desc)
-    lines.append("共 %d 条结果" % len(items))
-    lines.append("=" * 60)
+    lines.append("共 %d 条结果（电台 %d ｜ 播客 %d）" % (
+        len(items), len(groups.get("radio", [])), len(groups.get("podcast", []))))
+    lines.append("=" * 64)
     lines.append("")
-    for kind in ("radio", "blog", "web"):
+    for kind in ("radio", "podcast"):
         group = groups.get(kind, [])
         if not group:
             continue
         lines.append("【%s】 %d 条" % (kind_name.get(kind, kind), len(group)))
-        lines.append("-" * 60)
+        lines.append("-" * 64)
         for i, it in enumerate(group, 1):
-            title = it.get("crawled_title") or it.get("title", "")
+            meta = it.get("meta", {})
+            title = it.get("title", "")
             url = it.get("url", "")
-            source = it.get("source", "")
-            snippet = it.get("crawled_desc") or it.get("snippet", "") or ""
-            snippet = re.sub(r"\s+", " ", snippet).strip()
+            snippet = re.sub(r"\s+", " ", it.get("snippet", "") or "").strip()
             lines.append("%d. %s" % (i, title))
             lines.append("   链接: %s" % url)
-            meta = "   来源: %s" % source
+            if kind == "podcast" and meta.get("feed"):
+                lines.append("   RSS : %s" % meta["feed"])
+            info = "   来源: %s" % it.get("source", "")
             if kind == "radio":
-                country = it.get("meta", {}).get("country", "")
-                if country:
-                    meta += " ｜ 国家: %s" % country
-            lines.append(meta)
+                if meta.get("country"):
+                    info += " ｜ 国家: %s" % meta["country"]
+                if meta.get("codec"):
+                    info += " ｜ 格式: %s" % meta["codec"]
+            else:
+                if meta.get("author"):
+                    info += " ｜ 作者: %s" % meta["author"]
+                if meta.get("category"):
+                    info += " ｜ 分类: %s" % meta["category"]
+                if meta.get("episodes"):
+                    info += " ｜ 集数: %s" % meta["episodes"]
+            lines.append(info)
             if snippet:
                 lines.append("   简介: %s" % snippet)
             lines.append("")
@@ -297,7 +345,7 @@ def write_txt(items, outdir, desc):
 HTML_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>全网爬虫报告 · __TIME__</title>
+<title>全网搜索 · 电台与播客 · __TIME__</title>
 <style>
 :root{--bg:#f7f8fa;--card:#fff;--ink:#1f2329;--sub:#646a73;--line:#e5e6eb;--brand:#2563eb;--soft:#eff4ff;--ok:#0f9d58}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
@@ -321,12 +369,12 @@ input[type=text]:focus{border-color:var(--brand);box-shadow:0 0 0 3px var(--soft
 .play{font-size:12px;padding:5px 11px;background:var(--ok);color:#fff;border:none;border-radius:7px;cursor:pointer;flex:none}
 audio{width:100%;margin-top:8px}mark{background:#fff3a3}
 </style></head><body><div class="wrap">
-<img class="banner" alt="全网搜索 · 电台与博客" src="data:image/jpeg;base64,__BANNER__">
-<h1>全网爬虫报告</h1>
+<img class="banner" alt="全网搜索 · 电台与播客" src="data:image/jpeg;base64,__BANNER__">
+<h1>全网搜索 · 电台与播客</h1>
 <p class="lead">__DESC__</p>
-<div class="bar"><input type="text" id="q" placeholder="在结果里筛选标题/链接/来源…" autofocus>
-<span class="tab active" data-k="all">全部</span><span class="tab" data-k="web">网页</span>
-<span class="tab" data-k="blog">博客</span><span class="tab" data-k="radio">电台</span></div>
+<div class="bar"><input type="text" id="q" placeholder="在结果里筛选标题/链接/RSS/来源…" autofocus>
+<span class="tab active" data-k="all">全部</span><span class="tab" data-k="radio">电台</span>
+<span class="tab" data-k="podcast">播客</span></div>
 <div class="stat" id="stat"></div><div id="list"></div>
 </div><script>
 const DATA = __DATA__;
@@ -338,22 +386,24 @@ function render(){
   const q=$('q').value.trim();
   const rows=DATA.filter(it=>kind==='all'||it.kind===kind).filter(it=>{
     if(!q)return true;
-    const hay=(it.crawled_title||it.title||'')+' '+it.url+' '+(it.source||'')+' '+(it.snippet||'');
+    const hay=(it.title||'')+' '+it.url+' '+(it.source||'')+' '+(it.snippet||'')+' '+((it.meta&&it.meta.feed)||'');
     return hay.toLowerCase().includes(q.toLowerCase());
   });
-  $('stat').textContent='共 '+DATA.length+' 条，当前显示 '+rows.length+' 条（标题为打开页面后抓取的真实标题）';
+  $('stat').textContent='共 '+DATA.length+' 条，当前显示 '+rows.length+' 条（电台来自 Radio Browser，播客来自 Apple Podcasts）';
   const box=$('list');box.innerHTML='';
   if(!rows.length){box.innerHTML='<div class="item">没有匹配的结果。</div>';return;}
   rows.forEach(it=>{
     const div=document.createElement('div');div.className='item';
-    const title=it.crawled_title||it.title||'(无标题)';
-    const meta=[it.source,(it.meta&&it.meta.country),(it.meta&&it.meta.codec)].filter(Boolean).map(x=>'<span class="tag">'+esc(x)+'</span>').join('');
-    const snippet=it.crawled_desc||it.snippet||'';
+    const title=it.title||'(无标题)';
+    const m=it.meta||{};
+    const meta=[it.source,(m.country||m.author),(m.codec||m.category)].filter(Boolean).map(x=>'<span class="tag">'+esc(x)+'</span>').join('');
+    const snippet=it.snippet||'';
     if(it.kind==='radio'){
       div.innerHTML='<div class="row"><div><div><a class="title" href="'+esc(it.url)+'" target="_blank" rel="noopener">'+hi(title,q)+'</a></div><div class="meta">'+meta+'</div>'+(snippet?'<div class="snippet">'+hi(snippet,q)+'</div>':'')+'</div><button class="play">播放</button></div><audio style="display:none" controls></audio>';
       div.querySelector('.play').onclick=function(){const au=div.querySelector('audio');au.style.display='block';au.src=it.url;au.play().catch(()=>{});};
     }else{
-      div.innerHTML='<div><a class="title" href="'+esc(it.url)+'" target="_blank" rel="noopener">'+hi(title,q)+'</a></div><div class="meta">'+meta+'</div>'+(snippet?'<div class="snippet">'+hi(snippet,q)+'</div>':'')+'<div class="meta"><a href="'+esc(it.url)+'" target="_blank" rel="noopener">'+esc(it.url.slice(0,110))+'</a></div>';
+      const feed=m.feed||'';
+      div.innerHTML='<div><a class="title" href="'+esc(it.url)+'" target="_blank" rel="noopener">'+hi(title,q)+'</a></div><div class="meta">'+meta+(m.episodes?'<span class="tag">'+m.episodes+' 集</span>':'')+'</div>'+(snippet?'<div class="snippet">'+hi(snippet,q)+'</div>':'')+(feed?'<div class="snippet">RSS: <a href="'+esc(feed)+'" target="_blank" rel="noopener">'+esc(feed.slice(0,140))+'</a></div>':'');
     }
     box.appendChild(div);
   });
@@ -400,39 +450,25 @@ def crawl(kwargs):
             keywords += [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
     if not keywords:
         keywords = [""]
-        print("[!] 未提供关键词，将抓取默认电台列表。", file=sys.stderr)
+        print("[!] 未提供关键词，将抓取默认电台+播客列表。", file=sys.stderr)
 
+    mode = kwargs.mode
+    if mode in ("web", "blog"):
+        print("[!] 已不再搜网页结果，自动改为「电台+播客」。", file=sys.stderr)
+        mode = "all"
     all_items = []
     for kw in keywords:
-        label = kw if kw else "(默认电台)"
+        label = kw if kw else "(默认)"
         print("\n[*] 关键词: %s" % label)
         batch = []
-        if kwargs.mode in ("all", "radio"):
+        if mode in ("all", "radio"):
             r = search_radio(opener, kw, kwargs.radio_limit)
             print("    电台: %d 条" % len(r))
             batch += r
-        if kwargs.mode in ("all", "web", "blog"):
-            for eng in kwargs.engines:
-                w = search_web(opener, kw, eng, kwargs.limit)
-                print("    %s: %d 条" % (eng, len(w)))
-                for it in w:
-                    it["kind"] = "blog" if kwargs.mode == "blog" else "web"
-                batch += w
-
-        if kwargs.fetch_title:
-            targets = [it for it in batch if it["kind"] != "radio"][:kwargs.fetch_max]
-            print("    抓取真实标题: %d 个页面…" % len(targets))
-            done = 0
-            with ThreadPoolExecutor(max_workers=kwargs.workers) as ex:
-                futs = {ex.submit(crawl_title, opener, it): it for it in targets}
-                for fu in as_completed(futs):
-                    try:
-                        fu.result()
-                    except Exception:
-                        pass
-                    done += 1
-                    if done % 10 == 0:
-                        print("      已抓 %d/%d" % (done, len(targets)))
+        if mode in ("all", "podcast"):
+            p = search_podcast(opener, kw, kwargs.limit)
+            print("    播客: %d 条" % len(p))
+            batch += p
         all_items += batch
 
     items = dedupe(all_items)
@@ -463,22 +499,26 @@ def build_args(keywords=None, mode="all", limit=15, radio_limit=20, proxy=PROXY,
 
 
 def main():
-    ap = argparse.ArgumentParser(description="全网爬虫：电台与博客/网页标题链接采集器")
+    ap = argparse.ArgumentParser(description="全网爬虫：全球网络电台 + 播客（Apple Podcasts）")
     ap.add_argument("-k", "--keywords", nargs="+", default=[], help="关键词，可多个")
     ap.add_argument("-f", "--keyword-file", help="关键词文件，每行一个")
-    ap.add_argument("-n", "--limit", type=int, default=15, help="每个引擎每关键词最多条数（默认 15）")
+    ap.add_argument("-n", "--limit", type=int, default=15, help="播客最多条数（默认 15）")
     ap.add_argument("--radio-limit", type=int, default=20, help="电台最多条数（默认 20）")
-    ap.add_argument("--engines", nargs="+", default=["bing", "baidu"], choices=["bing", "baidu"])
-    ap.add_argument("--mode", choices=["all", "web", "blog", "radio"], default="all")
+    ap.add_argument("--engines", nargs="+", default=["bing", "baidu"], help="已废弃，保留仅为兼容旧调用")
+    ap.add_argument("--mode", choices=["all", "radio", "podcast", "web", "blog"], default="all",
+                    help="all=电台+播客（默认）/ radio=仅电台 / podcast=仅播客；web/blog 自动按 all 处理")
     ap.add_argument("--radio-only", action="store_true", help="等价于 --mode radio")
+    ap.add_argument("--podcast-only", action="store_true", help="等价于 --mode podcast")
     ap.add_argument("--proxy", default=PROXY, help="代理地址（默认留空=跟随系统网络；填了则用指定代理）")
-    ap.add_argument("--workers", type=int, default=10, help="抓标题并发数（默认 10）")
-    ap.add_argument("--no-fetch-title", action="store_true", help="跳过打开页面抓真实标题（更快）")
-    ap.add_argument("--fetch-max", type=int, default=40, help="每关键词最多抓多少个页面标题（默认 40）")
+    ap.add_argument("--workers", type=int, default=10, help="保留兼容（不再抓网页标题）")
+    ap.add_argument("--no-fetch-title", action="store_true", help="保留兼容（已不再抓网页标题）")
+    ap.add_argument("--fetch-max", type=int, default=40, help="保留兼容")
     ap.add_argument("-o", "--outdir", default="output", help="输出目录（默认 ./output）")
     args = ap.parse_args()
     if args.radio_only:
         args.mode = "radio"
+    if args.podcast_only:
+        args.mode = "podcast"
     args.keywords = [k for k in args.keywords if k.strip()] if isinstance(args.keywords, list) else []
     args.fetch_title = not args.no_fetch_title
     if not args.proxy:

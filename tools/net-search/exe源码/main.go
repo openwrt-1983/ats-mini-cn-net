@@ -170,7 +170,7 @@ var (
 	inputProcCB   = syscall.NewCallback(inputWndProc)
 
 	// buildVer 编译时刻时间戳：显示在标题栏，用来确认运行的是不是最新 exe
-	buildVer = "v1747"
+	buildVer = "v1748"
 
 	keywordsFull  string // 粘贴的大文本完整内容留这里（输入框只放预览，防卡）
 	keywordsValid bool   // 粘贴后未再手动编辑
@@ -194,7 +194,7 @@ func main() {
 	cur, _, _ := procLoadCursor.Call(0, idcArrow)
 	iconH, _, _ := procLoadIcon.Call(uintptr(hInstance), idAppIcon)
 	className, _ := syscall.UTF16PtrFromString("NetSearchCrawlerWnd")
-	titleName, _ := syscall.UTF16PtrFromString("全网搜索 · 电台与博客（独立版 " + buildVer + "）")
+	titleName, _ := syscall.UTF16PtrFromString("全网搜索 · 电台与播客（独立版 " + buildVer + "）")
 
 	wc := wndClassEx{
 		CbSize:        uint32(unsafe.Sizeof(wndClassEx{})),
@@ -366,9 +366,9 @@ func createControls(parent uintptr) {
 
 	addStatic(parent, "模式：", 14, 122, 44, 22, 0)
 	addEdit(parent, "all", idMode, 60, 118, 70, 24, false, false)
-	addStatic(parent, "（all/web/blog/radio）", 136, 122, 160, 22, 0)
-	addStatic(parent, "每引擎条数：", 300, 122, 92, 22, 0)
-	addEdit(parent, "10", idLimit, 396, 118, 54, 24, false, false)
+	addStatic(parent, "（all/radio/podcast）", 136, 122, 182, 22, 0)
+	addStatic(parent, "每种条数：", 322, 122, 74, 22, 0)
+	addEdit(parent, "10", idLimit, 400, 118, 54, 24, false, false)
 	addStatic(parent, "代理(留空=跟随系统)：", 462, 122, 150, 22, 0)
 	addEdit(parent, "", idProxy, 614, 118, 136, 24, false, false)
 

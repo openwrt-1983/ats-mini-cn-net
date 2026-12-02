@@ -166,7 +166,7 @@ var (
 	inputProcCB   = syscall.NewCallback(inputWndProc)
 
 	// buildVer 编译时刻时间戳：显示在标题栏，用来确认运行的是不是最新 exe
-	buildVer = "v1725"
+	buildVer = "v1733"
 
 	keywordsFull  string // 粘贴的大文本完整内容留这里（输入框只放预览，防卡）
 	keywordsValid bool   // 粘贴后未再手动编辑
@@ -351,8 +351,8 @@ func createControls(parent uintptr) {
 	addStatic(parent, "（all/web/blog/radio）", 136, 122, 160, 22, 0)
 	addStatic(parent, "每引擎条数：", 300, 122, 92, 22, 0)
 	addEdit(parent, "10", idLimit, 396, 118, 54, 24, false, false)
-	addStatic(parent, "代理：", 462, 122, 44, 22, 0)
-	addEdit(parent, "http://127.0.0.1:7890", idProxy, 508, 118, 242, 24, false, false)
+	addStatic(parent, "代理(没开飞机请清空)：", 462, 122, 150, 22, 0)
+	addEdit(parent, "http://127.0.0.1:7890", idProxy, 614, 118, 136, 24, false, false)
 
 	addButton(parent, "开始搜索", idStart, 14, 154, 130, 34)
 	addButton(parent, "打开报告", idOpen, 154, 154, 110, 34)
@@ -570,6 +570,8 @@ func runCrawler(hwnd uintptr, keywords, mode, limit, proxy string) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, pyExe, args...)
 	cmd.Dir = pyDir
+	// Windows 内置 Python 默认用 GBK 输出中文，Go 按 UTF-8 读会乱码；强制子进程 UTF-8。
+	cmd.Env = append(os.Environ(), "PYTHONIOENCODING=utf-8")
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000} // CREATE_NO_WINDOW
 	combined, exErr := cmd.CombinedOutput()
 	if len(combined) > 0 {

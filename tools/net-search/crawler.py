@@ -63,6 +63,21 @@ def build_opener(proxy):
     return op
 
 
+def proxy_works(proxy, timeout=4):
+    """探测代理是否可用：直接 TCP 连代理的地址端口，避免环境变量代理干扰。"""
+    if not proxy:
+        return True
+    import socket
+    from urllib.parse import urlparse
+    u = urlparse(proxy if "://" in proxy else "http://" + proxy)
+    host, port = u.hostname, u.port or (443 if u.scheme == "https" else 80)
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
 def fetch(opener, url, timeout=15):
     """抓取 URL，返回 (文本, 最终URL, 状态码)。"""
     req = urllib.request.Request(url, headers={"Referer": "https://www.bing.com/"})
@@ -324,7 +339,12 @@ def write_html(items, outdir, desc):
 # ---------- 主流程 ----------
 
 def crawl(kwargs):
-    opener = build_opener(kwargs.proxy)
+    proxy = kwargs.proxy
+    if proxy and not proxy_works(proxy):
+        print("[!] 代理 %s 连接失败（本机可能没开飞机 / 端口不对），已自动改用直连。" % proxy, file=sys.stderr)
+        print("[!] 直连能搜国内源；境外源需在本机开飞机，并在界面填实际代理地址。", file=sys.stderr)
+        proxy = None
+    opener = build_opener(proxy)
     keywords = list(kwargs.keywords)
     if kwargs.keyword_file:
         with open(kwargs.keyword_file, encoding="utf-8") as f:
@@ -370,7 +390,7 @@ def crawl(kwargs):
     os.makedirs(kwargs.outdir, exist_ok=True)
     j, c = write_json_csv(items, kwargs.outdir)
     h = write_html(items, kwargs.outdir, "关键词: %s ｜ 抓取时间: %s ｜ 代理: %s" % (
-        ", ".join(kwargs.keywords) or "默认", datetime.now().strftime("%Y-%m-%d %H:%M:%S"), kwargs.proxy or "直连"))
+        ", ".join(kwargs.keywords) or "默认", datetime.now().strftime("%Y-%m-%d %H:%M:%S"), proxy or "直连"))
     print("\n[完成] 共 %d 条结果" % len(items))
     for p in (h, j, c):
         print("  -> %s" % p)

@@ -3048,24 +3048,11 @@ bool netPlayTimersTick()
     netSleepNow();
     return(true);
   }
-  // R241（2026-12-03）：系统信息页每秒自动重绘。
-  // 该页在网播界面（CMD_NETPLAY）下，主循环的 5 秒兜底刷新只对 CMD_NONE 生效，
-  // 又没有旋转/点击/时钟跳分钟以外的事件，所以 CPU/温度/堆会停在打开那一帧，
-  // 看不到 R232 三档变频和堆数据的实时变化。这里每秒返回一次 true 触发重绘。
-  // 放在熄屏/休眠判断之后，不影响它们的到点触发；只在页面打开时计时。
-  {
-    static uint32_t sysInfoRedrawAt = 0;
-    if(!playerSysUi) sysInfoRedrawAt = 0;   // 关页后归零，下次打开立即刷第一帧
-    else
-    {
-      const uint32_t msNow = millis();
-      if((uint32_t)(msNow - sysInfoRedrawAt) >= 1000)
-      {
-        sysInfoRedrawAt = msNow;
-        return(true);
-      }
-    }
-  }
+  // R245（2026-12-03）：撤销 R241 的"每秒整屏重绘系统信息页"。
+  // R241 靠 return(true) 让主循环整屏重绘这一页，实测这一帧要 600ms（40 个
+  // String + 中文逐字折行 + 一堆 WiFi/堆 API，160MHz 下），等于每秒堵播放
+  // 主循环 0.6 秒。改由 netSysInfoFastTick() 每秒只局部刷 pane 文字区（tft
+  // 直画、不整屏 fillSprite/pushSprite），数据照样实时，但不再卡播放。
   return(false);
 }
 
@@ -5554,7 +5541,10 @@ bool netPlayNeedsAnimation()
   if((uint32_t)(millis() - lastAnimAt) < 120) return(false);
   lastAnimAt = millis();
 
-  if(playerMenuUi || helpUi || playerInfoUi || failInfoUi || searchUi)
+  // R245: 系统信息/运行日志页是"读数页"，没有滚动动画需求；排除它们，避免
+  // 700ms 动画定时器反复触发整屏重绘这两个重页面（实测一帧 600ms 堵播放）。
+  if(playerMenuUi || helpUi || playerInfoUi || failInfoUi || searchUi ||
+     playerSysUi || playerLogUi)
     return(false);
 
   const int rowW = PANE_W - 16;
@@ -7981,20 +7971,12 @@ static const char *buildDateText()
 // 系统信息: a live readout of the chip, memory, flash, network, audio path and
 // the 网络播放 settings. The main loop redraws it while it is on screen; the
 // knob scrolls, a click closes it.
-static void drawNetSystemInfo()
+// R245: 采集与绘制分离——慢采集（LittleFS 用量遍历）加缓存，让局部快刷每秒
+// 调用也不必反复遍历文件系统。整屏绘制与局部快刷共用同一份 items 数据。
+static void sysInfoCollect(String *items, int &n)
 {
-  drawNetPane("系统信息");
-
-  const int lineH    = 16;
-  // Seven rows end at PANE_Y + 142; the footer is at PANE_Y + 150, so eight
-  // rows would overlap it.
-  const int maxLines = 7;
-  const int x        = PANE_X + 10;
-  const int maxW     = PANE_W - 20;
-
-  String items[40];
-  int n = 0;
   char buf[96];
+  n = 0;
 
   snprintf(buf, sizeof(buf), "固件：%s", VER_NAME);
   items[n++] = String(buf);
@@ -8031,9 +8013,20 @@ static void drawNetSystemInfo()
            (unsigned)(ESP.getFlashChipSize() / (1024 * 1024)),
            (unsigned)(ESP.getFlashChipSpeed() / 1000000));
   items[n++] = String(buf);
-  snprintf(buf, sizeof(buf), "LittleFS：%u/%uKB",
-           (unsigned)(LittleFS.usedBytes() / 1024),
-           (unsigned)(LittleFS.totalBytes() / 1024));
+  // R245: usedBytes() 要遍历整棵树，慢；缓存 10 秒，够系统信息页读数用。
+  {
+    static uint32_t lfsAt = 0;
+    static uint32_t lfsUsed = 0, lfsTotal = 0;
+    const uint32_t nowMs = millis();
+    if(lfsAt == 0 || (uint32_t)(nowMs - lfsAt) >= 10000)
+    {
+      lfsUsed = LittleFS.usedBytes();
+      lfsTotal = LittleFS.totalBytes();
+      lfsAt = nowMs;
+    }
+    snprintf(buf, sizeof(buf), "LittleFS：%u/%uKB",
+             (unsigned)(lfsUsed / 1024), (unsigned)(lfsTotal / 1024));
+  }
   items[n++] = String(buf);
 
   {
@@ -8165,6 +8158,21 @@ static void drawNetSystemInfo()
   sysInfoCount = n;
   if(sysInfoTop >= n) sysInfoTop = n > 0 ? n - 1 : 0;
   if(sysInfoTop < 0) sysInfoTop = 0;
+}
+
+// R245: 整屏绘制版（打开页面/旋转/关闭那几帧才走），保留原样。
+static void drawNetSystemInfo()
+{
+  drawNetPane("系统信息");
+
+  const int lineH    = 16;
+  const int maxLines = 7;
+  const int x        = PANE_X + 10;
+  const int maxW     = PANE_W - 20;
+
+  String items[40];
+  int n = 0;
+  sysInfoCollect(items, n);
 
   spr.setTextColor(TH.text, TH.menu_bg);
   int lines = 0;
@@ -8179,6 +8187,97 @@ static void drawNetSystemInfo()
   spr.setTextDatum(TL_DATUM);
   spr.setTextColor(NET_HINT, TH.menu_bg);
   spr.drawString(foot, x, PANE_Y + 150, FONT_SMALL);
+}
+
+// R245: 系统信息页局部快刷。以前 R241 每秒让主循环整屏重绘这一页，而这一页
+// 有 40 个 String + 中文逐字折行测量 + WiFi/堆 API，160MHz 下实测 600ms，
+// 等于每秒把播放主循环堵 0.6 秒 —— 用户看到的"卡卡"。这里只重画右侧 pane
+// 文字区（物理屏 tft 直画，绕开 spr 整屏 fillSprite/pushSprite），把每次
+// 刷新从 ~600ms 压到几十 ms。打开/旋转/关闭仍走整屏 drawNetSystemInfo()。
+static int drawTextWrappedTft(const String &text, int x, int y, int maxW,
+                              int lineH, int maxLines)
+{
+  int line = 0;
+  unsigned int i = 0;
+  tft.setTextDatum(TL_DATUM);
+  while(i < text.length() && line < maxLines)
+  {
+    if(line == maxLines - 1)
+    {
+      String rest = text.substring(i);
+      rest.trim();
+      tft.drawString(fitText(rest, maxW, FONT_SMALL).c_str(), x, y + line * lineH,
+                     FONT_SMALL);
+      line++;
+      break;
+    }
+    unsigned int fit = i, brk = 0, end = i;
+    bool overflow = false;
+    while(end < text.length())
+    {
+      unsigned int next = end;
+      do { next++; } while(next < text.length() && ((uint8_t)text[next] & 0xC0) == 0x80);
+      if(tft.textWidth(text.substring(i, next).c_str(), FONT_SMALL) > maxW)
+      {
+        overflow = true;
+        break;
+      }
+      fit = next;
+      if(text[next - 1] == ' ' && next >= 4) brk = next;
+      end = next;
+    }
+    if(fit == i)
+    {
+      do { fit++; } while(fit < text.length() && ((uint8_t)text[fit] & 0xC0) == 0x80);
+    }
+    else if(overflow && brk > i)
+      fit = brk;
+    while(fit > i && wrapNoBreakAt(text, fit))
+    {
+      unsigned int p = fit;
+      do { p--; } while(p > i && ((uint8_t)text[p] & 0xC0) == 0x80);
+      fit = p;
+    }
+    String seg = text.substring(i, fit);
+    seg.trim();
+    tft.drawString(seg.c_str(), x, y + line * lineH, FONT_SMALL);
+    line++;
+    i = fit;
+    while(i < text.length() && text[i] == ' ') i++;
+  }
+  return(line);
+}
+
+void netSysInfoFastTick()
+{
+  if(!playerSysUi) return;
+  if(netPlayScreenOff()) return;
+  // 有覆盖弹窗时整屏会重画，交给整屏路径，别和它抢。
+  if(enterWaitUi || helpUi || failInfoUi || playerSeekUi || playerMenuUi ||
+     playerInfoUi || playerLogUi || holdHintUi || rebootAskActive()) return;
+  static uint32_t lastAt = 0;
+  const uint32_t now = millis();
+  if(lastAt && (uint32_t)(now - lastAt) < 1000) return;
+  lastAt = now;
+
+  String items[40];
+  int n = 0;
+  sysInfoCollect(items, n);
+
+  const int lineH = 16, maxLines = 7, x = PANE_X + 10, maxW = PANE_W - 20;
+  tft.fillRect(x, PANE_Y + 26, PANE_W - 20, maxLines * lineH + 2, TH.menu_bg);
+  tft.setTextColor(TH.text, TH.menu_bg);
+  int lines = 0;
+  for(int i = sysInfoTop; i < n && lines < maxLines; i++)
+    lines += drawTextWrappedTft(String("- ") + items[i], x + 1,
+                                PANE_Y + 28 + lines * lineH,
+                                maxW - 4, lineH, maxLines - lines);
+
+  char foot[48];
+  snprintf(foot, sizeof(foot), "%d/%d  旋转翻看  点击关闭", sysInfoTop + 1, n);
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextColor(NET_HINT, TH.menu_bg);
+  tft.drawString(foot, x, PANE_Y + 150, FONT_SMALL);
 }
 
 // 运行日志: the last errors / failures, newest first. Rotating the knob walks

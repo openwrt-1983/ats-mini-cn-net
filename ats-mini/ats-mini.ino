@@ -18,7 +18,7 @@
 // =================================
 // INCLUDE FILES
 // =================================
-// build-tag b328
+// build-tag b329
 
 #include "Common.h"
 #include <Wire.h>
@@ -1957,6 +1957,10 @@ void loop()
   // 电平条最后画：整屏推送之后再把这一小块盖上去，不会被旧的一帧覆盖，
   // 即使某次全屏重画很慢，条子也会在这一轮结束时立刻更新。
   if(currentCmd == CMD_NETPLAY) netLevelMeterFastTick();
+  // R245: 系统信息页每秒局部快刷（tft 直画 pane 文字区），取代 R241 的整屏
+  // 重绘——后者一帧 600ms，等于每秒堵播放 0.6 秒。放在整屏推送之后，数据实时
+  // 且不再抢解码 CPU。
+  if(currentCmd == CMD_NETPLAY) netSysInfoFastTick();
 
   // 目录缓存补写：只在没播放、没在读目录、列表没换过时写一次 LittleFS。
   // 绝不能放在后台浏览任务里写（写 Flash 与重绘、Wi-Fi 中断撞车会 panic）。

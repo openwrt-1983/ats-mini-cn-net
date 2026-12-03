@@ -18,7 +18,7 @@
 // =================================
 // INCLUDE FILES
 // =================================
-// build-tag b329
+// build-tag b330
 
 #include "Common.h"
 #include <Wire.h>
@@ -1324,13 +1324,11 @@ void loop()
     if(netPlayPodcastTick())
       needRedraw = true;
 
-    // 系统信息 / 运行日志页: refresh the live values twice a second.
-    static uint32_t lastSysInfoAt = 0;
-    if(netPlaySysInfoActive() && (uint32_t)(millis() - lastSysInfoAt) >= 500)
-    {
-      lastSysInfoAt = millis();
-      needRedraw = true;
-    }
+    // R246: 系统信息 / 运行日志页的整屏定时重绘已停用。R245 的
+    // netSysInfoFastTick() 每秒只刷右侧 pane 那一小块（tft 直画），这里若再
+    // 每 500ms 触发 drawScreen() 整屏重画（一帧实测 600ms），等于每秒堵播放
+    // 1.2 秒，就是"卡卡卡"的病因。读数页交给局部快刷；旋转翻页/点击仍走
+    // handleRotation/点击路径各自的整屏重绘，不受影响。
 
     // The MP3-player style now-playing screen animates its spectrum bars and
     // moves the progress dot. Long station / file names scroll in the pane, so
@@ -1347,7 +1345,10 @@ void loop()
     // 会先把视频窗 fillRect 成背景再 pushSprite —— 每 700ms 一次整屏重画，
     // 就是用户看到的"打闪"，同时 200~543ms 的重画抢 CPU 把 25fps 拖到 6fps。
     // 这里禁止动画定时器在 TV 期间触发重画；用户按键/切台仍走独立路径重画。
-    const bool animUi = netPlayerUiActive() && !netPlayFailSheetActive() && !netTvActive();
+    // R246: 系统信息 / 运行日志读数页已由 netSysInfoFastTick() 局部快刷，
+    // 不再参与 700ms 动画整屏重绘（这两页无动画，整屏一帧 600ms 纯属堵播放）。
+    const bool animUi = netPlayerUiActive() && !netPlayFailSheetActive() &&
+                        !netTvActive() && !netPlaySysInfoActive();
     const uint32_t animMs = animUi ? 700 : 60;
     if((animUi || animNeeded) && !netTvActive() && !netPlayScreenOff() &&
        (uint32_t)(millis() - lastPlayerAnim) >= animMs)

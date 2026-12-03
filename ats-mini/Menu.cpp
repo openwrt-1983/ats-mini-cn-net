@@ -3048,6 +3048,24 @@ bool netPlayTimersTick()
     netSleepNow();
     return(true);
   }
+  // R241（2026-12-03）：系统信息页每秒自动重绘。
+  // 该页在网播界面（CMD_NETPLAY）下，主循环的 5 秒兜底刷新只对 CMD_NONE 生效，
+  // 又没有旋转/点击/时钟跳分钟以外的事件，所以 CPU/温度/堆会停在打开那一帧，
+  // 看不到 R232 三档变频和堆数据的实时变化。这里每秒返回一次 true 触发重绘。
+  // 放在熄屏/休眠判断之后，不影响它们的到点触发；只在页面打开时计时。
+  {
+    static uint32_t sysInfoRedrawAt = 0;
+    if(!playerSysUi) sysInfoRedrawAt = 0;   // 关页后归零，下次打开立即刷第一帧
+    else
+    {
+      const uint32_t msNow = millis();
+      if((uint32_t)(msNow - sysInfoRedrawAt) >= 1000)
+      {
+        sysInfoRedrawAt = msNow;
+        return(true);
+      }
+    }
+  }
   return(false);
 }
 

@@ -2209,6 +2209,24 @@ static void netRadioTask(void *)
         }
         audio.setMute(true);
         if(audio.isRunning()) audio.stopSong();
+        // R244（2026-12-03）：播客/HE-AAC 走的就是这条分支（日志「HE-AAC 结尾规避」），
+        // 原来 stopSong 后立刻置 trackEnded 就去起下一集，旧流的解码/TLS/HTTP 缓冲
+        // 刚 free、堆还没合并，连续播几集内部堆就越碎越厉害（实测 169→79/39KB，
+        // 最终 26/13KB 触发 10 分钟自愈重启）。这里与自然结束分支对齐：清内存 +
+        // 每 100ms 复量、最多等 3 秒，堆一够就提前走，让每集都在干净堆上起播。
+        netShareTrimMemory(false);
+        const uint32_t needNext = NET_PLAY_MIN_HEAP;
+        const uint32_t heaacCleanAt = millis();
+        for(int w = 0; w < 30 && ESP.getMaxAllocHeap() < needNext; ++w)
+        {
+          delay(100);                   // 在 netRadioTask 里让出，Idle 回收刚 free 的块
+          if((w % 10) == 9) netShareTrimMemory(false);
+          if((uint32_t)(millis() - heaacCleanAt) >= 3000) break;
+        }
+        sysLog("eof", "HE-AAC切集清堆 owner%d 堆%u/%uKB 等%ums", curOwner,
+               (unsigned)(ESP.getFreeHeap() / 1024),
+               (unsigned)(ESP.getMaxAllocHeap() / 1024),
+               (unsigned)(millis() - heaacCleanAt));
         playerState = NETRADIO_IDLE;
         fileActive = false;
         seekRequest = -1;
@@ -2404,9 +2422,13 @@ void netRadioStart()
 }
 
 // 播放器首次大分配要一块连续内部堆；长时间跑网络功能后堆总量够、连续块不够
-// （实测空闲 81 KB 但最大块只剩 30 KB）。空闲时先占住 44 KB，播放前再释放：
-// free 掉的这块本身仍是连续的，最大连续块立刻抬到 44 KB，TLS/解码就能落下。
-#define PLAY_RESERVE_BYTES (44U * 1024U)
+// （实测空闲 81 KB 但最大块只剩 30 KB）。空闲时先占住一块，播放前再释放：
+// free 掉的这块本身仍是连续的，最大连续块立刻抬起来，TLS/解码就能落下。
+// R244（2026-12-03）：原来是 44 KB——那是 TLS 缓冲还在内部堆的年代给 TLS 留的。
+// 现在 mbedtls 缓冲早已重定向 PSRAM（netTlsCalloc），起播门槛也降到 10 KB，
+// 再占 44 KB 就是白糟蹋 28 KB 内部堆（内部 heap 一共才 320 KB）。降到 16 KB：
+// 仍高于 10 KB 门槛、留足起播余量，同时把 28 KB 还给系统供连续播放周转。
+#define PLAY_RESERVE_BYTES (16U * 1024U)
 static void *playReserve = nullptr;
 int netRadioState();
 

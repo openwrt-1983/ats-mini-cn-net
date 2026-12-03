@@ -1216,7 +1216,7 @@ Samba 与 WebDAV 浏览（含上一页 / 下一页）、Subsonic（歌单 / 曲�
   光标默认在音量，旋转移动光标，短按进入编辑态（数值或频道代号变绿），再转调数值或换台，
   再短按退出；长代号自动水平压缩塞进 40px 框；「菜单」「熄屏」两项已删（侧栏手动熄屏走
   长按设置面板）。
-- **配套 OP 推流包**：Release 附件 `esp32-iptv-openwrt.zip` 与本仓库同步上传，含 ffmpeg 静态版下载链接、
+- **配套 OP 推流包**：Release 附件 `fujia.zip` 内的 `fujia/esp32-iptv-openwrt/` 与本仓库同步上传，含 ffmpeg 静态版下载链接、
   服务脚本、频道表、一键安装与体检脚本；路由器运行副本可按现场情况改，仓库里的目录保持原样。
 - 完整部署、操作、排障见下面 [网络电视（实验功能）](#网络电视实验功能) 一节。
 
@@ -1502,10 +1502,10 @@ export GITHUB_TOKEN=<有 repo 权限的 token>
 1. 调 `build.sh` 编译 8 MB 和 16 MB（`--skip-build` 可跳过，复用 `out/`）；
 2. 每个变体把 **5 个 bin** 按“带烧录地址”的名字打进固定的
    `ats-mini-cn-net_8M.zip` / `ats-mini-cn-net_16M.zip`，并校验 merged 必须是完整 8 MB / 16 MB；
-   同时把 `esp32-iptv-openwrt/` 打成 `esp32-iptv-openwrt.zip`（OP 推流包）；
+   同时把整个 `fujia/` 打成 `fujia.zip`（全网搜索工具 + OP 推流包 + 频道清单转换工具）；
 3. 打附注标签 `ats-mini-cn-net[-N]` 并推送；
 4. 用 GitHub API 建 Release，正文自动带上提交号、构建时间、MD5、烧写命令；
-5. 上传两个固件 `.zip`、OP 推流包 `esp32-iptv-openwrt.zip` 和一份 `MD5SUMS.txt`；
+5. 上传两个固件 `.zip`、附加工具包 `fujia.zip` 和一份 `MD5SUMS.txt`；
 6. 删掉被本次取代的旧标签，仓库里始终只保留最新一个标签。
 
 `--force` 用于覆盖已存在的标签和 Release。

@@ -187,18 +187,21 @@ echo "==> assemble artifacts"
 pack 8M  8388608
 pack 16M 16777216
 
-# The OpenWrt streaming package travels with the release: zip the source tree
-# that lives in the repository, so the attachment is always the same content
-# as a checkout (no hand-made copy can drift). Unix permissions are kept --
-# install-openwrt.sh and the scripts must stay executable after unzip.
-echo "==> pack esp32-iptv-openwrt.zip"
+# The whole fujia/ tree travels with the release as fujia.zip: the PC-side
+# 全网搜索·电台与博客 tool (net-search/, incl. the channel-list converter) and
+# the OpenWrt streaming package (esp32-iptv-openwrt/). Zip the checkout itself,
+# so the attachment is always identical to the repository content. Keep Unix
+# permissions -- install-openwrt.sh and the scripts must stay executable.
+echo "==> pack fujia.zip"
 "$PYTHON" - "$ROOT" "$DIST" <<'PY'
 import os, sys, zipfile
 root, dist = sys.argv[1], sys.argv[2]
-src = os.path.join(root, "esp32-iptv-openwrt")
+src = os.path.join(root, "fujia")
+if not os.path.isdir(src):
+    raise SystemExit("fujia/ missing in repository")
 skip_dirs = {"__pycache__", ".git"}
 skip_suffix = (".bak-old-format", ".pyc")
-out = os.path.join(dist, "esp32-iptv-openwrt.zip")
+out = os.path.join(dist, "fujia.zip")
 n = 0
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for base, dirs, files in os.walk(src):
@@ -214,11 +217,11 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             with open(full, "rb") as fh:
                 z.writestr(zi, fh.read())
             n += 1
-print(f"    esp32-iptv-openwrt.zip: {n} files")
+print(f"    fujia.zip: {n} files")
 PY
 
 echo "==> checksums"
-( cd "$DIST" && md5sum "${BASE}_8M.zip" "${BASE}_16M.zip" esp32-iptv-openwrt.zip > MD5SUMS.txt && cat MD5SUMS.txt )
+( cd "$DIST" && md5sum "${BASE}_8M.zip" "${BASE}_16M.zip" fujia.zip > MD5SUMS.txt && cat MD5SUMS.txt )
 
 # ---------------------------------------------------------------- tag -------
 echo "==> tag $TAG"
@@ -248,6 +251,7 @@ COMMIT="$(git -C "$ROOT" rev-parse --short HEAD)"
 DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
 MD5_8M="$(md5sum "$DIST/${BASE}_8M.zip" | cut -d' ' -f1)"
 MD5_16M="$(md5sum "$DIST/${BASE}_16M.zip" | cut -d' ' -f1)"
+MD5_FUJIA="$(md5sum "$DIST/fujia.zip" | cut -d' ' -f1)"
 
 BODY="$(cat <<EOF
 ### $TAG
@@ -270,7 +274,8 @@ ATS-Mini（ESP32-S3 + SI4732）简体中文网络播放版固件。**这是本�
 - 固件版本：\`$BASE\`（\`VER_NAME\`，屏幕 / About 页 / \`/log\` 显示；**源码与固件名不带任何 \`-1\`/\`-2\` 后缀**，迭代号只出现在 Git 标签里）
 - 内置库：SI4732（加固 2.1.8 分支）、ESP32AudioI2S、TinySMB、LovyanGFX、AsyncTCP、ESPAsyncWebServer、ArduinoJson —— 已全部随源码上传，克隆后无需另装库即可编译
 - 本次新增 ①：**网络电视不再「收流超时」** —— 推流端 avmux 升 **v14 起播心跳**：真实帧到达前每秒发一帧 834B 合法静音 MP3 续命（最长 12 秒，真实帧到达即停；FIFO 改 O_NONBLOCK 打开），实测首帧 4.6~5.3 秒的源也能正常起播；同版推流脚本支持**自动探测本地代理**（静态 ffmpeg 自带 DNS 失效时走代理解析域名，探不到自动回退直连）
-- 本次新增 ②：**频道清单转换工具** —— 一份 m3u/txt 清单一次生成四份文件（服务端 cfg + 板子两段式/四段式列表 + 检查报告），key 硬规则内置（最长 8 位、空格剔除不占位、汉字转拼音首字母、重名自动 _2/_3 不超 8、名称只取 group-title= 之前），四版本规则完全一致；Windows 双击 \`独立exe版/频道清单转换-Python版.exe\` 即用，另有网页版 / Python 版 / 易语言版
+- 本次新增 ②：**全网搜索 · 电台与播客工具**（\`fujia/net-search/\`） —— Windows 双击 \`全网搜索-电台与博客.exe\` 即用，绿色自包含、内置 Python，无需安装；输入关键词（一行一个）即可搜**全球网络电台（Radio Browser 库）+ 播客（Apple Podcasts 官方 API，带 RSS 直链）**，生成带图的 HTML 报告，可分类筛选、电台在线试听；可选填代理（如 \`http://127.0.0.1:7890\`）。另有 Python 源码版（\`crawler.py\` 批量爬 / \`server.py\`+网页实时搜），详细用法见包内 \`Windows版-使用说明.txt\` 与 \`README.md\`。搜到的电台/播客 RSS 地址即可填进板子 \`/netradio\` / \`/podcast\` 使用
+- 本次新增 ③：**频道清单转换工具** —— 一份 m3u/txt 清单一次生成四份文件（服务端 cfg + 板子两段式/四段式列表 + 检查报告），key 硬规则内置（最长 8 位、空格剔除不占位、汉字转拼音首字母、重名自动 _2/_3 不超 8、名称只取 group-title= 之前），四版本规则完全一致；Windows 双击 \`独立exe版/频道清单转换-Python版.exe\` 即用，另有网页版 / Python 版 / 易语言版
 - 下次改源码：标签才用 \`${BASE}-1\`、\`${BASE}-2\`…，固件与源码里的版本号仍是 \`$BASE\`，不会刷到旧固件
 
 ### 一键上手
@@ -291,12 +296,13 @@ ATS-Mini（ESP32-S3 + SI4732）简体中文网络播放版固件。**这是本�
   但页面回显一律写成四段；出厂默认地址也已对齐 6666。
 - 播放窗左侧栏六项：音量 / 熄屏 / 亮度 / 返回 / 主页 / 换台。旋转编码器移动光标，短按进入编辑态
   （数值或频道代号变绿），再转调数值或切频道，再短按退出；长代号如 \`cctv11\` 自动压缩显示。
-- 路由器：用 Release 附件 \`esp32-iptv-openwrt.zip\`，解压后按包内 README 在 OP 路由上一键安装；
-  静态 ffmpeg 从包内说明的链接下载（约 80 MB，因体积不随包附带）。详细部署与排障见 README。
+- 路由器：用 Release 附件 \`fujia.zip\`，解压后取其 \`fujia/esp32-iptv-openwrt/\` 目录，
+  按包内 README 在 OP 路由上一键安装；静态 ffmpeg 从包内说明的链接下载（约 80 MB，
+  因体积不随包附带）。详细部署与排障见 README。
 
 ### 频道清单转换工具（随推流包附带，加台必备）
 
-推流包 \`esp32-iptv-openwrt.zip\` 内含 \`频道清单转换工具/\` 目录，四个版本任选其一：
+\`fujia.zip\` 里的 \`fujia/esp32-iptv-openwrt/频道清单转换工具/\` 目录，四个版本任选其一：
 
 - **独立 exe 版（Windows 推荐）**：\`频道清单转换-Python版.exe\`，双击即用，原生窗口，
   内嵌官方 Python，不联网、不开浏览器，有粘贴 / 复制按钮；
@@ -313,7 +319,7 @@ key 只用字母/数字/下划线/加减号且**最长 8 位**、空格剔除不
 
 ### OP 推流包部署（OpenWrt 软路由，详细步骤）
 
-Release 附件里的 \`esp32-iptv-openwrt.zip\` 是完整交付包（与仓库 \`esp32-iptv-openwrt/\` 同源、由发布脚本当场打包）；包内文档一字不改，
+Release 附件 \`fujia.zip\` 里的 \`fujia/esp32-iptv-openwrt/\` 是完整交付包（与仓库同源、由发布脚本当场打包）；包内文档一字不改，
 静态 ffmpeg 下载链接写在包内 README 开头：<https://dl.shiping.date/ffmpeg/>（约 80 MB，需自行下载）。
 
 1. 解压 zip，把目录上传到软路由，执行其中安装脚本；服务由 procd 托管：开机自启、崩溃重启、按需推流。
@@ -405,14 +411,16 @@ TinySMB、LovyanGFX、AsyncTCP、ESPAsyncWebServer、ArduinoJson）已随源码�
 
 ### 附件清单
 
-Release 附件共 4 个：\`${BASE}_8M.zip\`、\`${BASE}_16M.zip\`、\`esp32-iptv-openwrt.zip\`（OP 推流包）、
-\`MD5SUMS.txt\`（全部附件及包内固件的校验和）。两个固件 zip 各含 5 个带烧录地址的 bin。
+Release 附件共 4 个：\`${BASE}_8M.zip\`、\`${BASE}_16M.zip\`（两套固件，各含 5 个带烧录地址的 bin）、
+\`fujia.zip\`（附加工具包：全网电台/播客搜索 + 频道清单转换工具 + OpenWrt 网络电视推流包）、
+\`MD5SUMS.txt\`（全部附件及包内固件的校验和）。
 
 ### 校验
 
 \`\`\`
 ${BASE}_8M.zip   $MD5_8M
 ${BASE}_16M.zip  $MD5_16M
+fujia.zip        $MD5_FUJIA
 \`\`\`
 
 压缩包内另有 \`${BASE}_<容量>_MD5SUMS.txt\`，附件 \`MD5SUMS.txt\` 是全部文件的清单。

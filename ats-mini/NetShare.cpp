@@ -1402,6 +1402,11 @@ void netShareTrimMemory(bool keepEntries)
   {
     vTaskDelete(browseTask);
     browseTask = nullptr;
+    // R238：vTaskDelete 只是把任务标记删除，真正的栈/TCB 内存在 Idle 任务里
+    // 才归还。原来删完立刻返回，调用方（播客切集门槛）几毫秒后就复量堆，
+    // Idle 还没跑 → 日志出现「先回收浏览任务」但堆仍 26/13KB 没变。
+    // 主动让出一个 tick 给 Idle 清理，再让调用方复量，堆才真正落地。
+    vTaskDelay(1);
   }
   if(browseSem)
   {

@@ -43,6 +43,14 @@ static bool ensureFeeds()
 }
 static int feedCount = 0;
 static int feedIdx = -1;
+// R234：每个订阅的章节排序方向（false=正序 / true=倒序）。原来放在 Menu.cpp
+// 私有 static，播客模块看不到，导致播完切集只会往数组 +1 走、不跟随界面上
+// 的正序/倒序。状态挪到这里，菜单与自动切集共用同一份。99 个 bool 很小，
+// 保留内部 SRAM（不占 PSRAM，也不需要 PSRAM）。
+static bool feedDesc[PODCAST_MAX_FEEDS];   // 默认全 false = 正序
+// R235：播完该订阅最后一条（屏幕最底那条）后置位，供播放窗口显示
+// "播放完成 / 本链接已完结"。点新集（含自动切集）或别的源接管时清除。
+static bool listFinished = false;
 // Episodes currently known per subscription (-1 = not fetched in this uptime).
 // Episode lists live in PSRAM only; nothing is cached in flash, so entering a
 // subscription downloads it again.
@@ -677,6 +685,7 @@ bool podcastPlayItem(int idx)
   // being skipped (播客 keeps the old rule; only local protocols auto-skip).
   netRadioPlayUrl(u, nullptr, nullptr, items[idx].title, 0, true,
                   NETRADIO_OWNER_PODCAST);
+  listFinished = false;              // R235：点新集，收掉上一条的"播放完成"
   sysLog("pod", "已请求 %d/%d", idx, count);
   playingItem = idx;
   playingFeed = feedIdx;
@@ -706,17 +715,24 @@ void podcastTick()
     podcastResetPlaying();
     return;
   }
-  const int next = playingItem + 1;
-  // 临时诊断（R147）：播完打印队列位置，确认是"真最后一集"还是 count 不对。
-  // 问题确认后删除。
-  sysLog("pod", "EOF item=%d count=%d feed=%d/%d",
-         playingItem, count, playingFeed, feedIdx);
-  if(next >= count)
+  // R234：播完自动切集要跟随该订阅的章节排序方向，和界面上「看到的下一条」
+  // 保持一致：正序往数组 +1 走（屏幕往下），倒序往数组 -1 走（屏幕往下，
+  // 数组索引反而减小）。终点也按方向判定——正序到数组末尾、倒序到数组开头，
+  // 两种都是屏幕最底那条，才停在「未在播放」。
+  const bool desc = podcastFeedIsDesc(playingFeed);
+  const int dir = desc ? -1 : 1;
+  const int next = playingItem + dir;
+  sysLog("pod", "EOF item=%d count=%d feed=%d/%d dir=%d",
+         playingItem, count, playingFeed, feedIdx, dir);
+  const bool atEnd = desc ? (next < 0) : (next >= count);
+  if(atEnd)
   {
-    // End of the feed: stay on the now-playing pane with 未在播放.
+    // R235：屏幕最底那条播完——不循环、停在播放窗口，显示"播放完成 /
+    // 本链接已完结"（由 Menu.cpp 读 listFinished 决定文案）。
     playingItem = -1;
+    listFinished = true;
     Serial.println("[podcast] end of list");
-    sysLog("pod", "列表结束");
+    sysLog("pod", "列表结束 已完结");
     return;
   }
   sysLog("pod", "切下一集 %d/%d", next, count);
@@ -727,6 +743,12 @@ void podcastResetPlaying()
 {
   playingItem = -1;
   playingFeed = -1;
+  listFinished = false;              // R235：别的源接管，收掉播客完结文案
+}
+
+bool podcastListFinished()
+{
+  return(listFinished);
 }
 
 //
@@ -751,6 +773,16 @@ int podcastFeedItemCount(int idx)
 int podcastFeedIndex()
 {
   return(feedIdx);
+}
+
+bool podcastFeedIsDesc(int idx)
+{
+  return((idx >= 0 && idx < PODCAST_MAX_FEEDS) ? feedDesc[idx] : false);
+}
+
+void podcastFeedSetDesc(int idx, bool desc)
+{
+  if(idx >= 0 && idx < PODCAST_MAX_FEEDS) feedDesc[idx] = desc;
 }
 
 bool podcastSelectFeed(int idx)

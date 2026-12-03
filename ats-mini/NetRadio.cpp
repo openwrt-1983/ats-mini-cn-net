@@ -728,6 +728,9 @@ static void requestFileAdvance(int owner)
 // couple of seconds later (handled by netRadioTick on the main task).
 static std::atomic<bool> rebootRequest{false};
 static uint32_t rebootAt = 0;
+// R229：这次重启是否要回到网络播放界面。R228 的堆碎片自愈走软件重启，
+// 启动恢复原先只认崩溃/看门狗，导致重启后掉回收音机；这里补一次性标记。
+static bool rebootToNetplay = false;
 
 bool netRadioRebootPending()
 {
@@ -742,6 +745,9 @@ void netRadioRequestReboot(uint32_t delayMs)
   stopRequest = true;
   if(!rebootRequest)
   {
+    // R229：只有从网络播放/网络电视界面发起的自愈重启才回原界面。
+    // 网页「重启设备」、引脚配置变更等其它路径保持原来的收尾行为。
+    rebootToNetplay = (currentCmd == CMD_NETPLAY || currentCmd == CMD_NETTV);
     rebootAt = millis() + delayMs;
     rebootRequest = true;
   }
@@ -771,6 +777,7 @@ bool netRadioSetPins(int bclk, int lrc, int dout)
   stopRequest = true;
   if(!rebootRequest)
   {
+    rebootToNetplay = false;      // 引脚变更是从设置页发起的，不回网络播放
     rebootAt = millis() + 2000;
     rebootRequest = true;
   }
@@ -1567,22 +1574,47 @@ static void netRadioTask(void *)
         const uint32_t maxAlloc = ESP.getMaxAllocHeap();
         if(maxAlloc < needFile)
         {
-          sysLog("net", "拒绝播放 堆%u/%uKB 需%u %s",
-                 (unsigned)(ESP.getFreeHeap() / 1024),
-                 (unsigned)(maxAlloc / 1024), (unsigned)(needFile / 1024),
-                 label);
-          audio.setMute(true);
-          playerStation = -1;
-          playerState = NETRADIO_IDLE;
-          fileActive = false;
-          if(curReportFail)
-            recordFileFail("内存不足，稍后再试");
-          else
+          // R228（2026-12-03）：切台/播完切下一集时旧流刚 stopSong，内部堆可能
+          // 还在碎片状态（现场 25/13KB），这里第一次量不够。以前直接判「内存不足」
+          // 并停在 IDLE，用户点任何台都撞同一道门槛、全变「未播放」，要等 R214 的
+          // 10 分钟自愈或手动重启。现在先做一次深回收（连目录列表一起还），给堆
+          // 一点时间落地再复量；复量够了就继续往下起播，仍不够才判失败。
+          netShareTrimMemory(false);
+          uint32_t maxAlloc2 = ESP.getMaxAllocHeap();
+          // R238：同 IDLE 门槛处，vTaskDelete 的栈由 Idle 回收，需分段让出
+          // 才能落地。原来只 delay(150) 实测复量仍 13KB；这里最多让出 600ms，
+          // 够 16KB 立刻往下起播，避免明明有堆却被判死重启。
+          for(int w = 0; w < 6 && maxAlloc2 < needFile; ++w)
           {
-            skipNotice(label);
-            requestFileAdvance(curOwner);
+            delay(100);
+            maxAlloc2 = ESP.getMaxAllocHeap();
           }
-          continue;
+          if(maxAlloc2 < needFile)
+          {
+            sysLog("net", "拒绝播放 堆%u/%uKB→%uKB 需%u %s",
+                   (unsigned)(ESP.getFreeHeap() / 1024),
+                   (unsigned)(maxAlloc / 1024), (unsigned)(maxAlloc2 / 1024),
+                   (unsigned)(needFile / 1024), label);
+            audio.setMute(true);
+            playerStation = -1;
+            playerState = NETRADIO_IDLE;
+            fileActive = false;
+            if(curReportFail)
+              recordFileFail("内存不足，稍后再试");
+            else
+            {
+              skipNotice(label);
+              requestFileAdvance(curOwner);
+            }
+            // R228：连深回收都救不回 = 堆已严重碎片化，此时停在 IDLE 会让
+            // 后续所有播放请求都撞同一门槛（用户实测「点什么都未播放」）。
+            // 主动安排 2 秒后优雅重启自愈，好过让用户卡死或手动重启。
+            sysLog("net", "堆碎片无法恢复 安排2秒后重启自愈");
+            netRadioRequestReboot(2000);
+            continue;
+          }
+          sysLog("net", "深回收后堆恢复 %u→%uKB 继续起播 %s",
+                 (unsigned)(maxAlloc / 1024), (unsigned)(maxAlloc2 / 1024), label);
         }
       }
       resumeCurHash = 0;
@@ -2260,7 +2292,12 @@ static void netRadioTask(void *)
       }
       else
       {
-        sysLog("eof", "请求下一集 owner%d", curOwner);
+        // R236（2026-12-03）：正常播完这一集，先把上一集占的内存清干净，
+        // 再让 podcastTick 起下一集——避免下一集在起播门槛撞上碎片堆被判死。
+        netShareTrimMemory(false);
+        sysLog("eof", "请求下一集 owner%d 清后堆%u/%uKB", curOwner,
+               (unsigned)(ESP.getFreeHeap() / 1024),
+               (unsigned)(ESP.getMaxAllocHeap() / 1024));
         trackEndOwner = curOwner;
         trackEndFail = false;
         trackEnded = true;
@@ -2444,6 +2481,8 @@ static void heapSelfHeal()
     sysLog("net", "堆碎片10分钟未恢复 堆%u/%uKB 自动重启自愈",
            (unsigned)(ESP.getFreeHeap() / 1024),
            (unsigned)(ESP.getMaxAllocHeap() / 1024));
+    // R233：同 R228 自愈路径，重启前刷整环日志到 Flash 快照。
+    sysLogSaveFlash();
     delay(300);                        // 给环形日志/串口留落盘时间
     ESP.restart();
   }
@@ -2487,18 +2526,81 @@ void netRadioTick()
   // 网络播放 screen is already gone, so a stop after leaving is kept).
   netRadioResumeTick();
 
-  // 240 MHz while the 网络播放 screens are up: every knob step redraws the
-  // whole panel sprite and the lower clocks felt laggy. Outside 网络播放 the
-  // receiver keeps its original 80 MHz. The real clock is read back every
-  // pass: a cached value went stale whenever another path (sleep entry/exit)
-  // changed it, and the 网络播放 screens then stayed at 80 MHz.
+  // R232（2026-12-03）：网络播放 CPU 三档，收音机/其它界面固定 80 MHz 不动。
+  //   240 = 网播界面空闲、起播/连接、缓冲吃紧（原来的满速档，保持流畅）
+  //   160 = 稳态播放且缓冲连续充足 8 秒（唯一自动降档，省电降发热）
+  //    80 = 非网播（收音机、设置页等）—— 原来就锁死的档，绝不动。
+  // HE-AAC 等慢解码会让缓冲下降，自然落到 240，不用 singles out 编解码器。
+  //
+  // 不留雷的约束：
+  //  ① 目标档每秒只判一次，不在每个 loop 摸音频缓冲区（它有互斥锁）；
+  //     刚进网播（目标仍是 80）时强制立即判一次，不等那一秒。
+  //  ② 升档立即、降档要缓冲连续充足 8 秒，避免抖动导致来回跳。
+  //  ③ 切档后 2 秒冷却，锁住真实频率，不让相邻判定立刻再切。
+  //  ④ 退出网播立刻清计时和冷却，回来时第一拍就能生效；睡眠/网页改引脚
+  //     等其它路径动过频率后，也靠真实频率比对在下一拍纠正回来。
+  //  ⑤ S3 这三档都是 PLL 供电、APB 恒 80 MHz，变频不影响 I2S/WiFi 时钟。
+  static uint32_t cpuWant = 80;      // 上次判定出的目标档（80 = 未进网播）
+  static uint32_t cpuCoolUntil = 0;  // 切档冷却截止
+  static uint32_t cpuHighSince = 0;  // 缓冲连续充足的起点
+  static uint32_t cpuLastMs = 0;     // 上次判定时刻
   const int st = playerState.load();
-  const uint32_t want =
-    (st != NETRADIO_IDLE || currentCmd == CMD_NETPLAY) ? 240 : 80;
-  if(getCpuFrequencyMhz() != want)
+  const bool netBusy = (st != NETRADIO_IDLE) || (currentCmd == CMD_NETPLAY);
+
+  if(!netBusy)
+  {
+    if(cpuWant != 80)                // 刚退出网播：立刻恢复 80，不受冷却期拖延
+    {
+      cpuWant = 80;
+      cpuCoolUntil = 0;
+    }
+    cpuHighSince = 0;
+  }
+  else if((uint32_t)(millis() - cpuLastMs) >= 1000 || cpuWant == 80)
+  {
+    cpuLastMs = millis();
+    if(st != NETRADIO_PLAYING)
+    {
+      // 界面空闲 / 连接中：保持原来的 240，旋钮重绘和 TLS 握手都不降速。
+      cpuWant = 240;
+      cpuHighSince = 0;
+    }
+    else
+    {
+      // 稳态播放：缓冲连续充足 8 秒才降到 160；否则一律 240。
+      const bool ran = audio.isRunning();
+      const uint32_t filled = ran ? audio.inBufferFilled() : 0;
+      const uint32_t total = ran ? audio.getInBufferSize() : 0;
+      // 低于 12.5% 吃紧、高于 25% 充足（2 MB 池 → 256KB / 512KB）。
+      const uint32_t lowMark  = total ? total / 8 : 256U * 1024U;
+      const uint32_t highMark = total ? total / 4 : 512U * 1024U;
+      if(!ran || filled < lowMark)   // 吃紧或未起播：立即回 240
+      {
+        cpuWant = 240;
+        cpuHighSince = 0;
+      }
+      else if(filled > highMark)     // 充足：起算滞回
+      {
+        if(!cpuHighSince) cpuHighSince = millis();
+        cpuWant = (millis() - cpuHighSince >= 8000) ? 160 : 240;
+      }
+      else                           // 中间带：保持现状，不来回跳
+      {
+        cpuHighSince = 0;
+      }
+    }
+  }
+
+  uint32_t want = cpuWant;
+  if((uint32_t)(millis() - cpuCoolUntil) < 2000)
+    want = getCpuFrequencyMhz();     // 冷却期锁住真实频率
+  const uint32_t nowFreq = getCpuFrequencyMhz();
+  if(nowFreq != want)
   {
     setCpuFrequencyMhz(want);
-    Serial.printf("[netradio] cpu %u MHz (state %d)\n", (unsigned)want, st);
+    cpuCoolUntil = millis();
+    sysLog("cpu", "网络播放变频 %u→%u MHz (state %d)",
+           (unsigned)nowFreq, (unsigned)want, st);
   }
 
   // Applying a new pin wiring needs a clean restart; give the web response
@@ -2510,6 +2612,12 @@ void netRadioTick()
     // 和菜单「软重启」一样先落盘，避免复位时 Flash 还在写。
     netRadioConfigFlush();
     prefsSave(SAVE_SETTINGS | SAVE_CUR_BAND);
+    // R229：网络播放里的自愈重启要回到网络播放界面，否则用户会看到
+    // 「重启完怎么跑到收音机去了」。标记只在启动时读取一次并清除。
+    if(rebootToNetplay) rebootReturnMarkNetplay();
+    // R233：自愈重启前把整个 PSRAM 日志环（256 条）刷到 LittleFS 快照，
+    // 重启后 diskInit() 会读回，抓 /log 就能看到触发这次重启的现场。
+    sysLogSaveFlash();
     delay(100);
     ESP.restart();
   }
@@ -2673,7 +2781,11 @@ void netRadioPlay(int idx)
   const bool busy = (playerState != NETRADIO_IDLE);
   if(!busy && ESP.getMaxAllocHeap() < 24U * 1024U)
   {
-    statusShow(stations[idx].name, "内存不足，稍后再试", 5000);
+    // R228：与 netRadioPlayUrl 一致，堆碎片化时停在 IDLE 会让后续换台全被拒，
+    // 安排 2 秒后优雅重启自愈，避免「点什么都未播放」卡死。
+    statusShow(stations[idx].name, "内存不足，正在重启整理…", 5000);
+    sysLog("net", "换台门槛拒绝 堆碎片 安排2秒后重启自愈");
+    netRadioRequestReboot(2000);
     return;
   }
 
@@ -2952,16 +3064,45 @@ void netRadioPlayUrl(const char *url, const char *user, const char *pwd,
       netShareTrimMemory(true);
     if(ESP.getMaxAllocHeap() < need)
       netShareTrimMemory(false); // 还不行就连目录列表一起还，尽量凑出连续块
-    const uint32_t maxAlloc = ESP.getMaxAllocHeap();
+    uint32_t maxAlloc = ESP.getMaxAllocHeap();
+    const uint32_t maxAllocFirst = maxAlloc;
+    // R236（2026-12-03）：播完上一集切下一集时，EOF 已把状态置成 IDLE，走的
+    // 正是这条门槛；而 R228 的「深回收+延时+复量」只加在 fileRequest 分支，
+    // 这里第一次量到 13KB 就直接判死重启，恰好绕过了 R228。按用户要求：
+    // 上一集的内存先清干净，再给堆一点时间合并、复量一次，够就继续缓存/播放
+    // 下一集；仍不够才重启自愈。
+    bool remeasured = false;
     if(maxAlloc < need)
     {
-      sysLog("net", "拒绝播放 堆%u/%uKB 需%u %s",
+      // R238：R236 的「单次 delay(150)」实测无效（26/13KB→13KB）。根因是
+      // vTaskDelete 的浏览任务栈由 Idle 任务回收，netShareTrimMemory 里已
+      // 让出一个 tick；这里再分段让出并逐次复量，最多 600 ms，够 16KB 就
+      // 立刻往下走，不再等满，也不必靠重启自愈。
+      for(int w = 0; w < 6 && maxAlloc < need; ++w)
+      {
+        delay(100);
+        maxAlloc = ESP.getMaxAllocHeap();
+      }
+      remeasured = true;
+    }
+    if(maxAlloc < need)
+    {
+      sysLog("net", "拒绝播放 堆%u/%uKB→%uKB 需%u %s",
              (unsigned)(ESP.getFreeHeap() / 1024),
-             (unsigned)(maxAlloc / 1024), (unsigned)(need / 1024),
-             label ? label : "");
-      statusShow(label, "内存不足，稍后再试", 5000);
+             (unsigned)(maxAllocFirst / 1024), (unsigned)(maxAlloc / 1024),
+             (unsigned)(need / 1024), label ? label : "");
+      // R228：这是「点什么都未播放」的直接卡点。堆已深回收仍凑不出 16KB，
+      // 说明内部堆严重碎片化，停在 IDLE 只会让后续每次点击都撞同一道门槛。
+      // 安排 2 秒后优雅重启自愈（等价于用户手动重启，但自动完成）。
+      statusShow(label, "内存不足，正在重启整理…", 5000);
+      sysLog("net", "IDLE门槛拒绝 堆碎片 安排2秒后重启自愈");
+      netRadioRequestReboot(2000);
       return;
     }
+    if(remeasured)
+      sysLog("net", "R236 清旧集后堆恢复 %u→%uKB 继续缓存下一集 %s",
+             (unsigned)(maxAllocFirst / 1024), (unsigned)(maxAlloc / 1024),
+             label ? label : "");
   }
   strlcpy(playUrl, url, sizeof(playUrl));
   strlcpy(playUser, user ? user : "", sizeof(playUser));

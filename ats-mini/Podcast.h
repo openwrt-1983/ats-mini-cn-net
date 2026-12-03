@@ -43,6 +43,10 @@ const char *podcastFeedUrl();
 int  podcastFeedCount();
 const char *podcastFeedName(int idx);
 int  podcastFeedIndex();            // selected feed, -1 when none
+// R234：章节正序/倒序（按订阅独立保存）。状态归播客模块持有，菜单按钮与
+// 播完自动切集共用同一份方向，避免显示顺序和播放顺序各算各的。
+bool podcastFeedIsDesc(int idx);     // 该订阅是否倒序
+void podcastFeedSetDesc(int idx, bool desc);  // 由菜单排序按钮切换
 // Episodes known for a subscription: >=0 count, -1 not fetched yet, -2 the
 // count probe gave up after five failures. Counts live in PSRAM for this
 // uptime only.
@@ -72,5 +76,8 @@ bool podcastPlayItem(int idx);     // start item idx through NetRadio
 void podcastSkip(int step);        // knob next (+1) / previous (-1), clamped; |step|>1 jumps several
 void podcastTick();                // auto-advance after an episode ended
 void podcastResetPlaying();        // another source took playback over
+// R235：播完该订阅最后一条（屏幕最底）后置位，播放窗口据此显示
+// "播放完成 / 本链接已完结"；点新集或别的源接管时清除。
+bool podcastListFinished();
 
 #endif // PODCAST_H

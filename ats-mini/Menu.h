@@ -94,6 +94,7 @@ void rebootAskRotate(int16_t enc);
 void rebootAskClick(bool shortPress);
 void rebootAskDraw();            // 画在整屏 sprite 上，pushSprite 之前调用
 bool rebootReturnToNetplay();    // 读取并清除软重启的一次性界面返回标记
+void rebootReturnMarkNetplay();  // R229：自动重启自愈前打标，重启后回网络播放
 
 // UI Layouts
 #define UI_DEFAULT  0

@@ -460,13 +460,11 @@ static int qtfmGroup = 0;
 // 从第一条往上转会被翻页逻辑直接跳过按钮，永远选不中）。
 // 默认进入时光标落在按钮下方第一条章节，不停在按钮上。
 // R208：排序状态按订阅独立保存——按钮只改当前订阅的章节顺序，
-// 不影响其他订阅。数组索引是订阅序号（PODCAST_MAX_FEEDS 来自 Podcast.h），
-// 静态数组默认全 0 = 全部订阅初始都是章节正序。
-static bool podcastDesc[PODCAST_MAX_FEEDS];
+// 不影响其他订阅。R234：状态本身挪进播客模块（Podcast.cpp 的 feedDesc[]），
+// 菜单按钮和「播完自动切集」共用同一份方向，界面显示与播放顺序不再各算各的。
 static bool podcastIsDesc()
 {
-  const int f = podcastFeedIndex();
-  return (f >= 0 && f < PODCAST_MAX_FEEDS) ? podcastDesc[f] : false;
+  return podcastFeedIsDesc(podcastFeedIndex());
 }
 
 // Episode rows of one page: 上一页, 排序按钮, the episodes, 下一页.
@@ -4703,7 +4701,7 @@ static void clickNetPlay(bool shortPress)
       // R208：只翻转当前订阅的顺序，其他订阅保持各自的设置。
       {
         const int f = podcastFeedIndex();
-        if(f >= 0 && f < PODCAST_MAX_FEEDS) podcastDesc[f] = !podcastDesc[f];
+        podcastFeedSetDesc(f, !podcastFeedIsDesc(f));
       }
       podcastPage = 0;
       podcastCursor = 2;
@@ -7057,11 +7055,18 @@ static void drawNetPlayerPane()
     spr.drawString("正在播放", PANE_CX, PANE_Y + 4, FONT_SMALL);
   }
 
+  // R235：播客播完该订阅最后一条（屏幕最底）后，curOwner 仍是 PODCAST、
+  // 但 fileLabel 在 IDLE 返回空串，原本会落回"未在播放"看着像没点播成功。
+  // 这里识别"播客已完结"，标题与副行改显示"播放完成 / 本链接已完结"。
+  const int ownerNow = netRadioFileOwner();
+  const bool podFinished = (ownerNow == NETRADIO_OWNER_PODCAST) && podcastListFinished();
+
   // Title: file name without its audio extension, scrolled when too long.
   // R188：起播预热期内不滚动（静态省略显示），省下逐帧 UTF-8 测量/裁剪开销；
   // 窗口结束自动恢复滚动。文字内容不变，仅动画暂缓。
   String title = stripAudioExt(String(netRadioFileLabel()));
-  if(!title.length()) title = "未在播放";
+  if(podFinished) title = "播放完成";
+  else if(!title.length()) title = "未在播放";
   const bool warm = netPlayWarmup();
   paneMarquee(title, paneRows[0], PANE_W - 16, TH.text, TH.menu_bg, !warm);
 
@@ -7070,7 +7075,6 @@ static void drawNetPlayerPane()
   // slot in the folder queue, so both sources label the row the same way.
   // R159：序号只在「这个文件真的属于那个队列」时才显示，否则播客/电台会
   // 沿用上一次网盘队列的位置，出现「第 6 曲」这类串台。
-  const int ownerNow = netRadioFileOwner();
   const int subTrack = (ownerNow == NETRADIO_OWNER_SUBSONIC) ? subsonicPlayingTrack() : -1;
   const int pos = (ownerNow == NETRADIO_OWNER_SHARE) ? netShareQueuePos() : -1;
   char info[48];
@@ -7103,6 +7107,8 @@ static void drawNetPlayerPane()
     const int phase = (millis() / 700) % 3;
     snprintf(info, sizeof(info), "缓冲中%s", dots[phase]);
   }
+  else if(podFinished)
+    strlcpy(info, "本链接已完结", sizeof(info));
   else
     strlcpy(info, "未在播放", sizeof(info));
   paneText(info, paneRows[1], TH.menu_item);
@@ -9186,6 +9192,17 @@ bool rebootReturnToNetplay()
   rebootReturnMagic = 0;
   rebootReturnNetplay = 0;
   return(netplay);
+}
+
+// R229：网络播放内部自愈重启（R228 的堆碎片兜底）走的是 netRadioRequestReboot，
+// 不经过上面的「软重启」确认框。ESP.restart() 的复位原因是 software restart，
+// 而启动恢复只认 panic/watchdog（rtcScreenNetplay）或这个 magic，所以以前
+// 「网络播放崩溃重启回原界面」在自愈重启后失效，会掉回收音机。这里给自愈
+// 路径补一个一次性标记；只在调用方确认当时还在网络播放界面时设置。
+void rebootReturnMarkNetplay()
+{
+  rebootReturnNetplay = 1;
+  rebootReturnMagic = REBOOT_RETURN_MAGIC;
 }
 
 // 真正重启前先收尾：落盘 → 停网络播放 → 重启。

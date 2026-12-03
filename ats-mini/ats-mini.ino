@@ -18,7 +18,7 @@
 // =================================
 // INCLUDE FILES
 // =================================
-// build-tag b307
+// build-tag b319
 
 #include "Common.h"
 #include <Wire.h>
@@ -256,6 +256,10 @@ static void buttonPollCb(void *)
     if(st.wasShortPressed) btnShortEv = true;
   }
   portEXIT_CRITICAL(&btnMux);
+  // R238：采样器是 esp_timer 回调（高优先级任务上下文），这里绝不调用 sysLog。
+  // sysLog 内部持自旋锁并做 vsnprintf/memcpy，一旦回调抢占了正持锁的主循环，
+  // 就是经典优先级反转/死锁，会让 IDLE 饿死 → interrupt watchdog（PC0）。
+  // b317 在这加过诊断日志，正是长按硬崩的嫌疑源，本版移除；诊断留在主循环侧。
   // R190 的诊断日志（evt / handleClick）已删除：R190 已关单，而这两条每点击
   // 打两行，把 24 条日志环刷满，真正的网络电视/连接事件反而被冲掉、排查时
   // 看不到现场。需要时从 SysLog 的其他标签看事件。
@@ -449,6 +453,11 @@ void setup()
   // Initialize flash file system
   diskInit();
 
+  // R233：diskInit() 挂载 LittleFS 后才能读上一轮自愈重启前刷的日志快照。
+  // 恢复整环到工作缓冲（现场优先于本次 boot 行），读完快照即删。
+  // 死机/看门狗没写快照，这里什么也不做，仍靠 RTC 64 条镜像兜底。
+  sysLogRestoreFlash();
+
   if(!ESP.getPsramSize() || !memoriesInit()) {
     ledcWrite(PIN_LCD_BL, 255);       // Default value 255 = 100%
     tft.setTextSize(2);
@@ -561,7 +570,10 @@ void setup()
   attachInterrupt(digitalPinToInterrupt(ENCODER_PIN_B), rotaryEncoder, CHANGE);
 
   // Connect WiFi, if necessary
+  sysLog("boot", "R237 开机: netInit前 堆%uKB", (unsigned)(ESP.getFreeHeap() / 1024));
   netInit(wifiModeIdx);
+  sysLog("boot", "R237 开机: netInit完成 WiFi%d 堆%uKB",
+         (int)(WiFi.status()), (unsigned)(ESP.getFreeHeap() / 1024));
 
   // Lower Wi-Fi TX power: full-power TX bursts couple into the audio path
   // (supply ripple + RF) and make the amp crackle. 13 dBm is plenty for a
@@ -573,6 +585,9 @@ void setup()
 
   // R191 网络电视：读 /nettv.cfg 并在 PSRAM 里分配一帧缓冲（不联网）。
   netTvInit();
+  // R237 开机打点（只开机几次，写 RTC 环，崩了也能看到卡在哪一步）。
+  sysLog("boot", "R237 开机: netTvInit完成 堆%uKB 站%d",
+         (unsigned)(ESP.getFreeHeap() / 1024), (int)netRadioCount());
 
   // 崩溃 / 看门狗重启，以及两个「软重启」确认框：回到重启前所属界面。
   // 必须放在 netRadioInit() 之后：netPlayEnterStart() 会加载播放列表并启动
@@ -586,14 +601,20 @@ void setup()
     const bool softReturnNetplay = rebootReturnToNetplay();
     if((crashed && rtcScreenNetplay) || softReturnNetplay)
     {
+      sysLog("boot", "R237 开机: 崩溃回网络播放 进入前 crashed%d rtc%d soft%d",
+             crashed ? 1 : 0, rtcScreenNetplay ? 1 : 0, softReturnNetplay ? 1 : 0);
       currentCmd = CMD_NETPLAY;
       netPlayEnterStart();
+      sysLog("boot", "R237 开机: netPlayEnterStart完成 准备drawScreen");
       drawScreen();
+      sysLog("boot", "R237 开机: drawScreen完成");
     }
   }
 
   // Start Bluetooth LE, if necessary
+  sysLog("boot", "R237 开机: bleInit前 堆%uKB", (unsigned)(ESP.getFreeHeap() / 1024));
   bleInit(bleModeIdx);
+  sysLog("boot", "R237 开机: bleInit完成");
 
   // The button that woke the unit is usually still down. Wait for the release
   // and clear the tracker, so it does not arrive as a click on the first pass
@@ -1351,6 +1372,19 @@ void loop()
   portEXIT_CRITICAL(&btnMux);
   button.isLongPressed = button.isPressed && downAt &&
                          (uint32_t)(millis() - downAt) >= 2000;
+  // R237 诊断（限频）：主循环实际读到的点击/短按/长按状态与当前界面。
+  // 与上面采样器的 btn 日志对照：采样器有、这里没有 = 事件在传递中丢失；
+  // 这里也有 = 事件到了 handleClick，问题在网络播放点击分支内部。
+  if(button.wasClicked || button.wasShortPressed || button.isLongPressed)
+  {
+    static uint16_t dgLoopN = 0;
+    ++dgLoopN;
+    if(dgLoopN <= 12 || dgLoopN % 20 == 0)
+      sysLog("btn", "R237主循环 n%u click%d short%d long%d cmd%d",
+             (unsigned)dgLoopN, button.wasClicked ? 1 : 0,
+             button.wasShortPressed ? 1 : 0, button.isLongPressed ? 1 : 0,
+             (int)currentCmd);
+  }
 
   // R190 safety net: if a wake press was marked but its release edge was
   // missed (a jammed or bouncing pad), wakePressActive could otherwise swallow
@@ -1405,9 +1439,14 @@ void loop()
   }
   // Keep gesture ownership separate: releasing one control must not clear
   // a held gesture on the other, or affect physical long-press handling.
-  static bool physicalPushAndRotate = false;
-  if(encCount && button.isPressed) physicalPushAndRotate = true;
-  if(!button.isPressed) physicalPushAndRotate = false;
+  // R238: was a cross-frame sticky static flag — once a press emitted its one
+  // detent of mechanical jitter, the flag stayed true for the WHOLE hold
+  // (only cleared on !isPressed), so the isLongPressed / wasClicked branches
+  // below were gated off for the entire gesture: clicks did nothing and the
+  // 2 s hold could not open the 设置 sheet. Rotations were unaffected because
+  // they run off the GPIO interrupt — exactly "旋转可以、点不动". Recompute
+  // per frame: true only when THIS frame has both a detent and a held press.
+  const bool physicalPushAndRotate = (encCount != 0) && button.isPressed;
 
   // 网络播放: from 0.4 s of hold a centred "←返回" prompt is shown. Releasing
   // before 1 s then goes one step back (handled with the release below); at
@@ -1720,7 +1759,9 @@ void loop()
   const bool heldRotation = physicalPushAndRotate || blePushAndRotate();
   needRedraw |= heldRotation != pushAndRotate;
   pushAndRotate = heldRotation;
-  if(pushAndRotate) touchActivity();
+  // R238: 按住编码器本身也算活动（原来靠粘滞的 physicalPushAndRotate 间接
+  // 实现），否则按住不动的 2 秒里熄屏倒计时会走完，长按手势被熄屏打断。
+  if(pushAndRotate || button.isPressed) touchActivity();
 
   // Disable commands control
   if((currentTime - elapsedCommand) > ELAPSED_COMMAND)

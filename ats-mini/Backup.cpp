@@ -241,10 +241,28 @@ static PsBuf sRestoreLine;
 static char sRestoreChunk[4096];
 static size_t sRestoreGot = 0;   // 当前块有效字节数
 static size_t sRestorePos = 0;   // 当前块内已消费偏移
+static bool sRestoreFirstLine = true;  // R227：首行可能带 UTF-8 BOM
+static size_t sRestoreSkip = 0;        // 当前行开头需跳过的字节数（BOM=3）
 static void backupReadLineReset()
 {
   sRestoreGot = 0; sRestorePos = 0;
+  sRestoreFirstLine = true; sRestoreSkip = 0;
   psBufReset(sRestoreLine);
+}
+// R227：首行若带 UTF-8 BOM（EF BB BF），只在输出时跳过，绝不动 sRestoreLine.p
+// 指针本身（否则 psBufReset 释放时会崩）。旧版无 BOM 备份同样兼容。
+static void backupStripBomOnce()
+{
+  sRestoreSkip = 0;
+  if(sRestoreFirstLine)
+  {
+    sRestoreFirstLine = false;
+    if(sRestoreLine.p && sRestoreLine.len >= 3 &&
+       (uint8_t)sRestoreLine.p[0] == 0xEF &&
+       (uint8_t)sRestoreLine.p[1] == 0xBB &&
+       (uint8_t)sRestoreLine.p[2] == 0xBF)
+      sRestoreSkip = 3;
+  }
 }
 static bool backupReadLine(File &file, const char **outLine, size_t *outLen)
 {
@@ -265,8 +283,9 @@ static bool backupReadLine(File &file, const char **outLine, size_t *outLen)
       if(i > sRestorePos)
         psAppendBytes(sRestoreLine, sRestoreChunk + sRestorePos, i - sRestorePos, 512U * 1024U);
       sRestorePos = i + 1;
-      *outLine = sRestoreLine.p ? sRestoreLine.p : "";
-      *outLen = sRestoreLine.len;
+      backupStripBomOnce();
+      *outLine = sRestoreLine.p ? (sRestoreLine.p + sRestoreSkip) : "";
+      *outLen = sRestoreLine.len - sRestoreSkip;
       return(true);
     }
     // 块内无换行：整块追加，继续读下一块（跨块长行也能正确拼接）
@@ -277,7 +296,8 @@ static bool backupReadLine(File &file, const char **outLine, size_t *outLen)
   }
   if(sRestoreLine.len)
   {
-    *outLine = sRestoreLine.p; *outLen = sRestoreLine.len;
+    backupStripBomOnce();
+    *outLine = sRestoreLine.p + sRestoreSkip; *outLen = sRestoreLine.len - sRestoreSkip;
     return(true);
   }
   return(false);
@@ -317,6 +337,9 @@ bool backupBuildTo(char **buf, size_t *len)
 
   PsOut out;
 
+  // R227：写 UTF-8 BOM（EF BB BF），让 Windows 记事本等按 UTF-8 正确识别中文，
+  // 否则老版记事本会把无 BOM 的 UTF-8 当 GBK 显示成乱码。导入端会跳过该 BOM。
+  out += "\xEF\xBB\xBF";
   out += "# ATS-Mini 配置文件\n";
   out += "# 固件 ";
   out += VER_NAME;

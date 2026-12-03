@@ -777,6 +777,19 @@ static bool smbList(const char *path)
   dir.close();
   if(total > NETSHARE_MAX_ENTRIES)
     sysLog("dbg", "列表超限 截断 %d/%d", NETSHARE_MAX_ENTRIES, total);
+  // R247：一个目录项都没读到时，以前这里 return(true) 把「读失败」当成
+  // 「空目录」——SMB 会话超时/NAS 没回（实测 20 秒）或堆紧张读不出来时，
+  // 界面就只剩一行 ..，就是反复出现的空列表老问题。现在判为失败：保留
+  // 原列表/提示打开失败，用户可以重试，不再把失败结果当空目录上屏。
+  if(n == 0)
+  {
+    sysLog("dbg", "SMB 空结果 判为读取失败 堆%uKB",
+           (unsigned)(ESP.getFreeHeap() / 1024));
+    listFree(found, 0);
+    entriesFree();
+    dir.close();
+    return(false);
+  }
   sortEntries(found, n);
   entriesAdopt(found, n);
   return(true);
@@ -1346,12 +1359,16 @@ bool netShareBrowseStart(const char *path)
   }
   if(!browseSem) browseSem = xSemaphoreCreateBinary();
   if(!browseSem) return(false);
-  // 栈 20KB：davList 里 HTTPClient + 14KB 响应的 String 解析实测会吃穿 8KB，
-  // 溢出后 FreeRTOS 在任务切换时打 canary 直接 panic（表现就是"列出来就崩"）。
+  // 栈 10KB：R247（2026-12-03）。原 20KB 是给 davList 的 HTTPClient + 14KB
+  // 响应 String 解析留的，但 R221 已把响应体挪到 PSRAM（davList 里
+  // ps_malloc(DAV_BODY_CAP+1)），实测栈高水位只剩 17340/20480 —— 实际只用了
+  // 2.6KB。20KB 白占内部堆，堆紧张时 heapSelfHeal 反复删它、下次列目录又要
+  // 重建 20KB 连续块（堆最大块只剩 3~5KB 时建不起来 → 卡在读取中/空列表）。
+  // 降到 10KB 省出 10KB 内部堆，仍留 7KB+ 余量，比实际用量大 3 倍，安全。
   // 注意：栈必须放内部 RAM。曾把这块挪到 PSRAM，结果 nsCacheSave() 写 LittleFS
   // 时 Flash 操作会关缓存，栈在 PSRAM 直接 panic（复位=程序异常，段102）。
   if(!browseTask &&
-     xTaskCreatePinnedToCore(browseWorker, "netbrowse", 20480, nullptr, 1,
+     xTaskCreatePinnedToCore(browseWorker, "netbrowse", 10240, nullptr, 1,
                              &browseTask, 1) != pdPASS)
   {
     browseTask = nullptr;

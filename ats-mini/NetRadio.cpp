@@ -828,6 +828,14 @@ static void *netTlsCalloc(size_t n, size_t size)
   return(p);
 }
 
+// R242（2026-12-03）：起播内存门槛从 16KB 降到 10KB。
+// 依据：① TLS 的 16KB 记录缓冲已被 netTlsCalloc 重定向到 PSRAM（板端长期余
+// 5.4MB），不再吃内部堆；② 门槛是「预判值」不是硬要求，R170 注释已写明真不够
+// 时库会自己报 TLS 错误、失败路径照常记录，不会静默/崩溃；③ 实测播完一集后
+// 内部堆最大连续块 13KB，原 16KB 门槛把播客切下一集挡死，而 13KB > 10KB 可以
+// 放进去试播。统一成一个常量，四处门槛（IDLE/fileRequest/EOF/自愈）口径一致。
+static const uint32_t NET_PLAY_MIN_HEAP = 10U * 1024U;
+
 //
 // 记忆播放 ("resume"): the byte position of the current file (播客 episode,
 // Samba / WebDAV track) is remembered per item, so reopening the same item
@@ -1577,7 +1585,8 @@ static void netRadioTask(void *)
         // 真正的单次最大分配 16 KB 判，让 20 KB 的块能进；真不够时库自己会
         // 报 TLS 错误，下面的失败路径照常记录（不会静默、不会崩）。
         const bool tlsFile = (freq == 2) && strncasecmp(playUrl, "https", 5) == 0;
-        const uint32_t needFile = tlsFile ? 16U * 1024U : 16U * 1024U;
+        (void)tlsFile;   // R242：TLS 门槛与 HTTP 统一，保留变量供日志/后续扩展
+        const uint32_t needFile = NET_PLAY_MIN_HEAP;
         const uint32_t maxAlloc = ESP.getMaxAllocHeap();
         if(maxAlloc < needFile)
         {
@@ -2310,7 +2319,7 @@ static void netRadioTask(void *)
         if(audio.isRunning()) audio.stopSong();
         audio.setMute(true);
         netShareTrimMemory(false);
-        const uint32_t needNext = 16U * 1024U;
+        const uint32_t needNext = NET_PLAY_MIN_HEAP;   // R242：10KB
         const uint32_t t0 = millis();
         for(int w = 0; w < 30 && ESP.getMaxAllocHeap() < needNext; ++w)
         {
@@ -2465,7 +2474,7 @@ static void heapSelfHeal()
     heapLowSince = 0;
     heapDeepTrimmed = false;
     if(playerState == NETRADIO_PLAYING &&
-       ESP.getMaxAllocHeap() < 16U * 1024U &&
+       ESP.getMaxAllocHeap() < NET_PLAY_MIN_HEAP &&   // R242：10KB，与起播门槛一致
        (uint32_t)(now - heapBusyTrimAt) > 15000)
     {
       heapBusyTrimAt = now;
@@ -2477,7 +2486,7 @@ static void heapSelfHeal()
     return;
   }
 
-  const uint32_t need = 16U * 1024U;   // 与播放门槛一致（TLS 单次最大分配）
+  const uint32_t need = NET_PLAY_MIN_HEAP;   // R242：与播放门槛一致（10KB）
   if(ESP.getMaxAllocHeap() >= need)    // 够用：清零计时，什么都不做
   {
     heapLowSince = 0;
@@ -2505,6 +2514,12 @@ static void heapSelfHeal()
     sysLog("net", "堆碎片10分钟未恢复 堆%u/%uKB 自动重启自愈",
            (unsigned)(ESP.getFreeHeap() / 1024),
            (unsigned)(ESP.getMaxAllocHeap() / 1024));
+    // R243（2026-12-03）：这条 10 分钟自愈路径此前直接 ESP.restart()，
+    // 没打「回网络播放」标记；复位原因是软件重启（非崩溃），开机恢复两个
+    // 条件都不满足 → 掉回收音机（用户实测「错误页卡住→重启后进收音机」）。
+    // 与 R228 的 2 秒自愈路径口径一致：在网播/电视界面才打标，其它界面不动。
+    if(currentCmd == CMD_NETPLAY || currentCmd == CMD_NETTV)
+      rebootReturnMarkNetplay();
     // R233：同 R228 自愈路径，重启前刷整环日志到 Flash 快照。
     sysLogSaveFlash();
     delay(300);                        // 给环形日志/串口留落盘时间
@@ -3086,7 +3101,7 @@ void netRadioPlayUrl(const char *url, const char *user, const char *pwd,
   // 内部堆紧张时不要连明文电台一起挡掉。
   // 播放前先回收空闲的浏览任务（20 KB 栈在内部堆上），碎片严重时这一步就能
   // 腾出足够大的连续块；仍不够才拒绝，并且这次一定写日志，不再静默失败。
-  const bool tls = url && strncasecmp(url, "https", 5) == 0;
+  // R242：门槛已按协议统一，tls 判定不再参与门槛计算（保留日志口径说明）。
   // 明文 HTTP 的库缓冲全在 PSRAM（2 MB 输入环等），起播只需要几 KB 内部堆。
   // 原来按 26 KB 判，实测最大块 21 KB 就被挡在门外（显示「未在播放」）。
   // HTTPS 也不再按 40 KB 判：mbedtls 的 TLS 缓冲是 16 KB 收 + 4 KB 发分开
@@ -3094,7 +3109,7 @@ void netRadioPlayUrl(const char *url, const char *user, const char *pwd,
   // R170（2026-11-28）：cstcloud https 点播现场 堆82→49/最大块20KB 被 24 KB
   // 挡成「内存不足」，而 TLS 单次最大分配其实是 16 KB；门槛统一降到 16 KB，
   // 让 20 KB 的块能进（真不够库会报 TLS 错误，失败路径照常记录）。
-  const uint32_t need = 16U * 1024U;
+  const uint32_t need = NET_PLAY_MIN_HEAP;   // R242：10KB（原 16KB 把 13KB 的播客挡死）
   // 先释放空闲时预占的连续块：它本身就是一整块，最大连续块立刻抬到 44 KB，
   // 碎片再严重也能让 TLS/解码的首次大分配落得下。
   playReserveRelease();

@@ -233,27 +233,46 @@ static bool backupUnescapeToPsram(PsBuf &b, const char *s, size_t n, size_t maxC
 
 // R224：恢复时按 4KB 分块把一行攒进 PSRAM，替代 readStringUntil('\n')。
 // 旧格式 playlist= 可达 512KB，原实现让 String 在内部堆翻好几倍。
+// R226 修复：块缓冲与块内偏移必须跨调用持久。原实现每次调用 readBytes 读满
+// 4096 后一旦遇到 '\n' 就 return，但文件指针已越过整个块——块内换行之后的
+// 字节被整段跳过（88KB 配置只读出 ~22 行，format=1 落在被丢弃区，导致误报
+// "缺少 format 行"）。改为持久块 + 持久偏移，每次只消费到 '\n'，剩余留给下次。
 static PsBuf sRestoreLine;
+static char sRestoreChunk[4096];
+static size_t sRestoreGot = 0;   // 当前块有效字节数
+static size_t sRestorePos = 0;   // 当前块内已消费偏移
+static void backupReadLineReset()
+{
+  sRestoreGot = 0; sRestorePos = 0;
+  psBufReset(sRestoreLine);
+}
 static bool backupReadLine(File &file, const char **outLine, size_t *outLen)
 {
-  psBufReset(sRestoreLine);
-  char chunk[4096];
-  while(file.available())
+  psBufReset(sRestoreLine);   // 清空上一行
+  while(true)
   {
-    size_t got = file.readBytes(chunk, sizeof(chunk));
-    if(!got) break;
-    size_t start = 0;
-    for(size_t i = 0; i < got; i++)
+    if(sRestorePos >= sRestoreGot)
     {
-      if(chunk[i] == '\n')
-      {
-        if(i > start) psAppendBytes(sRestoreLine, chunk + start, i - start, 512U * 1024U);
-        *outLine = sRestoreLine.p ? sRestoreLine.p : "";
-        *outLen = sRestoreLine.len;
-        return(true);
-      }
+      if(!file.available()) break;
+      sRestoreGot = file.readBytes(sRestoreChunk, sizeof(sRestoreChunk));
+      sRestorePos = 0;
+      if(!sRestoreGot) break;
     }
-    if(got > start) psAppendBytes(sRestoreLine, chunk + start, got - start, 512U * 1024U);
+    size_t i = sRestorePos;
+    while(i < sRestoreGot && sRestoreChunk[i] != '\n') i++;
+    if(i < sRestoreGot)   // 找到换行：只消费到换行，剩余留待下次调用
+    {
+      if(i > sRestorePos)
+        psAppendBytes(sRestoreLine, sRestoreChunk + sRestorePos, i - sRestorePos, 512U * 1024U);
+      sRestorePos = i + 1;
+      *outLine = sRestoreLine.p ? sRestoreLine.p : "";
+      *outLen = sRestoreLine.len;
+      return(true);
+    }
+    // 块内无换行：整块追加，继续读下一块（跨块长行也能正确拼接）
+    if(sRestoreGot > sRestorePos)
+      psAppendBytes(sRestoreLine, sRestoreChunk + sRestorePos, sRestoreGot - sRestorePos, 512U * 1024U);
+    sRestorePos = sRestoreGot;
     if(sRestoreLine.fail) break;
   }
   if(sRestoreLine.len)
@@ -1088,6 +1107,8 @@ bool backupTick()
   psBufReset(nrConnText);
   nrSambaSeen = false; nrDavSeen = false;
   nrBlankSeen = false; nrSleepSeen = false; nrBriSeen = false;
+
+  backupReadLineReset();   // R226：每次导入前重置持久块缓冲与偏移
 
   File file = LittleFS.open(BACKUP_TMP_PATH, "r");
   if(!file)

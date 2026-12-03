@@ -18,7 +18,7 @@
 // =================================
 // INCLUDE FILES
 // =================================
-// build-tag b320
+// build-tag b322
 
 #include "Common.h"
 #include <Wire.h>

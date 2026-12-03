@@ -721,20 +721,38 @@ void podcastTick()
   // 两种都是屏幕最底那条，才停在「未在播放」。
   const bool desc = podcastFeedIsDesc(playingFeed);
   const int dir = desc ? -1 : 1;
-  const int next = playingItem + dir;
   sysLog("pod", "EOF item=%d count=%d feed=%d/%d dir=%d",
          playingItem, count, playingFeed, feedIdx, dir);
-  const bool atEnd = desc ? (next < 0) : (next >= count);
-  if(atEnd)
+  // R240：沿屏幕方向找「下面还有的下一条」——只要屏幕没到最底就一定要接着
+  // 播。正序 dir=+1 数组索引递增，倒序 dir=-1 数组索引递减（屏幕往下走），
+  // 两者都用「越界 = 到屏幕最底」判定，不到底就绝不停止播放。
+  // 遇到空 URL 的条目跳过继续往下找，而不是停播（用户："只要下面还有一个
+  // 就一定要跳到下一个"）。
+  int next = -1;
+  for(int cand = playingItem + dir;
+      cand >= 0 && cand < count;
+      cand += dir)
   {
-    // R235：屏幕最底那条播完——不循环、停在播放窗口，显示"播放完成 /
-    // 本链接已完结"（由 Menu.cpp 读 listFinished 决定文案）。
+    if(items[cand].url[0])
+    {
+      next = cand;
+      break;
+    }
+  }
+  if(next < 0)
+  {
+    // 屏幕最底那条播完——不循环、停在播放窗口，显示"本链接已完结"。
+    netRadioNextPrepareEnd();          // R240：收掉可能残留的准备中状态
     playingItem = -1;
     listFinished = true;
     Serial.println("[podcast] end of list");
     sysLog("pod", "列表结束 已完结");
     return;
   }
+  // R240：切下一集前进入「准备中」状态，UI 在集数行显示。屏幕序号按方向算：
+  // 正序 = next，倒序 = count-1-next（与 Menu.cpp:podcastEpisodeRowKind 同口径）。
+  const int screenNext = desc ? (count - 1 - next) : next;
+  netRadioNextPrepareBegin(screenNext);
   sysLog("pod", "切下一集 %d/%d", next, count);
   podcastPlayItem(next);
 }

@@ -182,6 +182,15 @@ int netRadioRetryLeft();
 bool netRadioFailed();
 const char *netRadioFailedName();
 
+// R240：播客播完上一集、正在清理内存并准备下一集的阶段。UI 在集数行显示
+// 「下一集准备中」。0=不在准备；1=准备中（10 秒软等待）；2=超时重试中（到 30 秒）。
+// nextItem 是屏幕序号（0 起），供 UI 显示「第 N 集准备中」。
+bool  netRadioNextPreparing();
+int   netRadioNextPrepareStage();
+int   netRadioNextPrepareItem();
+void  netRadioNextPrepareBegin(int screenItem);
+void  netRadioNextPrepareEnd();
+
 // True once after a file reached its natural end (not a pause or a stop), or
 // after the player gave up on one (start failure / 20 s without a sample).
 // The caller (NetShare, Subsonic) uses it to advance its own queue, so the

@@ -547,6 +547,11 @@ static std::atomic<bool> trackEndFail{false};
 // The failure happened before any audio came out (dead SMB session, empty or
 // truncated file). A quick failure is worth one retry; a slow start is not.
 static std::atomic<bool> trackEndQuick{false};
+// R240：播客切集「准备中」状态（UI 在集数行显示）。stage 0=不在准备，
+// 1=清理/连接中（10 秒软等待），2=超时重试中（延伸到 30 秒后再报错）。
+static std::atomic<int> nextPrepStage{0};
+static std::atomic<int> nextPrepItem{-1};   // 屏幕序号（0 起）
+static uint32_t nextPrepAt = 0;             // millis when preparing started
 static uint32_t fileStartedAt = 0;      // millis when the file connected
 
 // 断流看护 (weak-network recovery): the play clock of the current station or
@@ -1329,6 +1334,8 @@ static void netRadioTask(void *)
 
     if(stopRequest.exchange(false))
     {
+      // R240：用户中途切台/停止，取消「下一集准备中」显示。
+      netRadioNextPrepareEnd();
       resumePublish(true);       // remember where the file stopped
       resumeCurHash = 0;
       if(audio.isRunning()) audio.stopSong();
@@ -2292,12 +2299,29 @@ static void netRadioTask(void *)
       }
       else
       {
-        // R236（2026-12-03）：正常播完这一集，先把上一集占的内存清干净，
-        // 再让 podcastTick 起下一集——避免下一集在起播门槛撞上碎片堆被判死。
+        // R240（2026-12-03）：正常播完这一集，真正停掉上一集的流再切下一集。
+        // 原来这里只 setMute(true)、没 stopSong()，上一集的解码链/TLS/HTTP
+        // 缓冲一直占着内部堆（实测 26/13KB），podcastTick 紧接着就发起下一集，
+        // 主循环 IDLE 门槛量到 13KB<16KB 直接判死重启——这才是「播完第1条不往
+        // 第2条播、然后崩溃」的真正原因。
+        // 在本任务（netRadioTask）里 stopSong 释放旧流，再留一段时间让堆合并
+        // 落地（用户要求「跳下一个之前多空一些时间清理上一集、准备下一集」），
+        // 每 100ms 复量，够 16KB 就提前结束等待，最多等 3 秒，避免干等。
+        if(audio.isRunning()) audio.stopSong();
+        audio.setMute(true);
         netShareTrimMemory(false);
-        sysLog("eof", "请求下一集 owner%d 清后堆%u/%uKB", curOwner,
+        const uint32_t needNext = 16U * 1024U;
+        const uint32_t t0 = millis();
+        for(int w = 0; w < 30 && ESP.getMaxAllocHeap() < needNext; ++w)
+        {
+          delay(100);                   // 在 netRadioTask 里让出，Idle 回收刚 free 的块
+          if((w % 10) == 9) netShareTrimMemory(false);
+          if((uint32_t)(millis() - t0) >= 3000) break;
+        }
+        sysLog("eof", "请求下一集 owner%d 清后堆%u/%uKB 等%ums", curOwner,
                (unsigned)(ESP.getFreeHeap() / 1024),
-               (unsigned)(ESP.getMaxAllocHeap() / 1024));
+               (unsigned)(ESP.getMaxAllocHeap() / 1024),
+               (unsigned)(millis() - t0));
         trackEndOwner = curOwner;
         trackEndFail = false;
         trackEnded = true;
@@ -2490,6 +2514,36 @@ static void heapSelfHeal()
 
 void netRadioTick()
 {
+  // R240：切集准备状态机（主循环推进，UI 读状态显示「下一集准备中」）。
+  // 下一集一出声就立刻清除——不空等满 10 秒；10 秒还没出来升到 stage2
+  // （连接较慢，延长到 30 秒）；30 秒仍没出来才判失败、报错并收起状态。
+  if(nextPrepStage.load() != 0)
+  {
+    const bool nowPlaying = (playerState == NETRADIO_PLAYING && !netPaused.load());
+    if(nowPlaying)
+    {
+      sysLog("pod", "准备完成 下一集已出声 用时%ums",
+             (unsigned)(millis() - nextPrepAt));
+      netRadioNextPrepareEnd();
+    }
+    else
+    {
+      const uint32_t el = millis() - nextPrepAt;
+      if(nextPrepStage.load() == 1 && el >= 10000)
+      {
+        nextPrepStage.store(2);
+        sysLog("pod", "准备超10秒 延长等待到30秒");
+      }
+      if(nextPrepStage.load() == 2 && el >= 30000)
+      {
+        sysLog("pod", "准备超30秒 报连接失败");
+        statusShow("下一集连接失败", "网络异常或音频不可用", 5000);
+        recordFileFail("下一集连接超时");
+        netRadioNextPrepareEnd();
+      }
+    }
+  }
+
   // 空闲时预占连续块，播放时释放（见 playReserveRelease 的说明）。
   playReserveHold();
   // R214：空闲时巡检内部堆碎片，分级回收，10 分钟救不回来就优雅重启。
@@ -3074,13 +3128,13 @@ void netRadioPlayUrl(const char *url, const char *user, const char *pwd,
     bool remeasured = false;
     if(maxAlloc < need)
     {
-      // R238：R236 的「单次 delay(150)」实测无效（26/13KB→13KB）。根因是
-      // vTaskDelete 的浏览任务栈由 Idle 任务回收，netShareTrimMemory 里已
-      // 让出一个 tick；这里再分段让出并逐次复量，最多 600 ms，够 16KB 就
-      // 立刻往下走，不再等满，也不必靠重启自愈。
-      for(int w = 0; w < 6 && maxAlloc < need; ++w)
+      // R240：与 EOF 分支的清理等待保持一致，最多 3 秒、每 100ms 复量，
+      // 期间周期性深回收，堆一够 16KB 就立刻起播下一集。原来只等 600ms，
+      // 碰上刚 stopSong、堆还在碎片合并就来不及，仍会误判重启。
+      for(int w = 0; w < 30 && maxAlloc < need; ++w)
       {
         delay(100);
+        if((w % 10) == 9) netShareTrimMemory(false);
         maxAlloc = ESP.getMaxAllocHeap();
       }
       remeasured = true;
@@ -3091,6 +3145,14 @@ void netRadioPlayUrl(const char *url, const char *user, const char *pwd,
              (unsigned)(ESP.getFreeHeap() / 1024),
              (unsigned)(maxAllocFirst / 1024), (unsigned)(maxAlloc / 1024),
              (unsigned)(need / 1024), label ? label : "");
+      // R240：播客切集场景不走重启——重启会抹掉「准备中」状态、回到网络播放
+      // 看着像「点不动」。交给切集状态机：界面显示准备中，10 秒升连接较慢，
+      // 30 秒仍不成才报错。这里直接返回，fileRequest 不置位、保持 IDLE。
+      if(owner == NETRADIO_OWNER_PODCAST && netRadioNextPreparing())
+      {
+        sysLog("net", "IDLE门槛拒绝 播客切集交给准备状态机 不重启");
+        return;
+      }
       // R228：这是「点什么都未播放」的直接卡点。堆已深回收仍凑不出 16KB，
       // 说明内部堆严重碎片化，停在 IDLE 只会让后续每次点击都撞同一道门槛。
       // 安排 2 秒后优雅重启自愈（等价于用户手动重启，但自动完成）。
@@ -3270,6 +3332,23 @@ bool netRadioFailed()
 const char *netRadioFailedName()
 {
   return(lastFailName);
+}
+
+// R240：播客切集「准备中」状态读写。
+bool netRadioNextPreparing() { return(nextPrepStage.load() != 0); }
+int  netRadioNextPrepareStage() { return(nextPrepStage.load()); }
+int  netRadioNextPrepareItem() { return(nextPrepItem.load()); }
+void netRadioNextPrepareBegin(int screenItem)
+{
+  nextPrepItem.store(screenItem);
+  nextPrepAt = millis();
+  nextPrepStage.store(1);
+  sysLog("pod", "准备下一集 屏幕第%d集 起10s窗口", screenItem + 1);
+}
+void netRadioNextPrepareEnd()
+{
+  nextPrepStage.store(0);
+  nextPrepItem.store(-1);
 }
 
 bool netRadioTakeTrackEndedFor(int owner)

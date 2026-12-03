@@ -7085,6 +7085,20 @@ static void drawNetPlayerPane()
     snprintf(info, sizeof(info), "第 %d 曲", subTrack + 1);
   else if(pos >= 0)
     snprintf(info, sizeof(info), "第 %d 曲", pos + 1);
+  else if(netRadioNextPreparing())
+  {
+    // R240：上一集播完、正在清理内存并准备下一集时，明确告诉用户「准备中」，
+    // 免得看着像卡住。点号随播放页 700ms 重绘滚动；stage2 表示连接较慢。
+    static const char *const dots[3] = { ".", "..", "..." };
+    const int phase = (millis() / 700) % 3;
+    const int ni = netRadioNextPrepareItem();
+    if(netRadioNextPrepareStage() >= 2)
+      snprintf(info, sizeof(info), "下一集连接较慢%s", dots[phase]);
+    else if(ni >= 0)
+      snprintf(info, sizeof(info), "第%d集准备中%s", ni + 1, dots[phase]);
+    else
+      snprintf(info, sizeof(info), "下一集准备中%s", dots[phase]);
+  }
   else if(paused)
     strlcpy(info, "已暂停", sizeof(info));
   else if(playing && podTrack >= 0)

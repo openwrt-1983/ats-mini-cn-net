@@ -80,6 +80,26 @@ static void psAppendRaw(PsBuf &b, const char *s, size_t maxCap)
   b.p[b.len] = 0;
 }
 
+// R224：带显式长度的 PSRAM 追加。psAppendRaw 依赖 strlen，不能用来拼
+// 非 0 结尾的分块（恢复时按 4KB 读文件、逐块喂给行缓冲）。
+static bool psAppendBytes(PsBuf &b, const char *s, size_t n, size_t maxCap)
+{
+  if(b.fail || !n) return(!b.fail);
+  if(b.len + n + 1 > maxCap) { b.fail = true; return(false); }
+  if(b.len + n + 1 > b.cap)
+  {
+    size_t nc = b.cap ? b.cap : 4096;
+    while(nc < b.len + n + 1) nc *= 2;
+    if(nc > maxCap) nc = maxCap;
+    char *nb = (char *)heap_caps_realloc(b.p, nc, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if(!nb) { b.fail = true; return(false); }
+    b.p = nb; b.cap = nc;
+  }
+  memcpy(b.p + b.len, s, n);
+  b.len += n; b.p[b.len] = 0;
+  return(true);
+}
+
 // 追加一行（自动补换行），成功返回 true，容量不足返回 false。
 static bool psAppendLine(PsBuf &b, const char *s, size_t maxCap)
 {
@@ -184,6 +204,64 @@ static String backupUnescape(const String &in)
     else out += c;
   }
   return out;
+}
+
+// R224：旧格式 playlist=/podfeeds= 的 value 可达 512KB 单行，原版
+// readStringUntil + substring + backupUnescape 各造一份内部堆 String
+// （峰值 ~1.5MB）。这里直接在 PSRAM 上逐字符反转义，零内部堆。
+static bool backupUnescapeToPsram(PsBuf &b, const char *s, size_t n, size_t maxCap)
+{
+  for(size_t i = 0; i < n; i++)
+  {
+    char c = s[i];
+    if(c == '\\' && i + 1 < n)
+    {
+      char nx = s[++i];
+      if(nx == 'n') c = '\n';
+      else if(nx == 'r') c = '\r';
+      else if(nx == '\\') c = '\\';
+      else
+      {
+        if(!psAppendBytes(b, &c, 1, maxCap)) return(false);
+        c = nx;
+      }
+    }
+    if(!psAppendBytes(b, &c, 1, maxCap)) return(false);
+  }
+  return(true);
+}
+
+// R224：恢复时按 4KB 分块把一行攒进 PSRAM，替代 readStringUntil('\n')。
+// 旧格式 playlist= 可达 512KB，原实现让 String 在内部堆翻好几倍。
+static PsBuf sRestoreLine;
+static bool backupReadLine(File &file, const char **outLine, size_t *outLen)
+{
+  psBufReset(sRestoreLine);
+  char chunk[4096];
+  while(file.available())
+  {
+    size_t got = file.readBytes(chunk, sizeof(chunk));
+    if(!got) break;
+    size_t start = 0;
+    for(size_t i = 0; i < got; i++)
+    {
+      if(chunk[i] == '\n')
+      {
+        if(i > start) psAppendBytes(sRestoreLine, chunk + start, i - start, 512U * 1024U);
+        *outLine = sRestoreLine.p ? sRestoreLine.p : "";
+        *outLen = sRestoreLine.len;
+        return(true);
+      }
+    }
+    if(got > start) psAppendBytes(sRestoreLine, chunk + start, got - start, 512U * 1024U);
+    if(sRestoreLine.fail) break;
+  }
+  if(sRestoreLine.len)
+  {
+    *outLine = sRestoreLine.p; *outLen = sRestoreLine.len;
+    return(true);
+  }
+  return(false);
 }
 
 static String backupTimestamp()
@@ -409,19 +487,9 @@ bool backupBuildTo(char **buf, size_t *len)
     out += '\n';
     out += "# ---- 网络电视：频道列表（每行 分组|频道名|视频URL|音频URL；音频留空） ----\n";
     {
-      const String tvList = netTvListText();
-      int start = 0;
-      while(start < (int)tvList.length())
-      {
-        int eol = tvList.indexOf('\n', start);
-        String line = (eol < 0) ? tvList.substring(start)
-                                : tvList.substring(start, eol);
-        start = (eol < 0) ? (int)tvList.length() : eol + 1;
-        line.trim();
-        if(!line.length()) continue;
-        out += line;
-        out += '\n';
-      }
+      // R224：频道表生成器直接输出 PSRAM 文本，不再 String + substring。
+      char *tv = nullptr; size_t tvLen = 0;
+      if(netTvListTextTo(&tv, &tvLen)) { out += tv; free(tv); }
     }
     out += '\n';
 
@@ -430,26 +498,19 @@ bool backupBuildTo(char **buf, size_t *len)
     out += "# ---- 播客：RSS 订阅地址 ----\n";
     out += "# 每行一个订阅，格式 组名,URL（最多 99 个订阅）\n";
     {
-      const String feeds = podcastFeedText();
-      int start = 0;
-      while(start < (int)feeds.length())
-      {
-        int eol = feeds.indexOf('\n', start);
-        String line = (eol < 0) ? feeds.substring(start)
-                                : feeds.substring(start, eol);
-        start = (eol < 0) ? (int)feeds.length() : eol + 1;
-        line.trim();
-        if(!line.length()) continue;
-        out += line;
-        out += '\n';
-      }
+      // R224：订阅表同样走 PSRAM 生成器，省掉整份 String 与逐行 substring。
+      char *fd = nullptr; size_t fdLen = 0;
+      if(podcastFeedTextTo(&fd, &fdLen)) { out += fd; free(fd); }
     }
     out += '\n';
 
     // 网络共享的连接列表：每个协议一节 "# ---- 协议 ----"，每行
     // 名称,主机|共享|用户|密码（Subsonic 是 名称,主机|端口|用户|密码|https|路径）。
     // '|' 在保存时被拒绝，所以字段分隔不会和值本身歧义；空分组也写标题，方便手填。
-    out += ncTextSections();
+    {
+      char *nc = nullptr; size_t ncLen = 0;
+      if(ncTextSectionsTo(&nc, &ncLen)) { out += nc; free(nc); }
+    }
     out += '\n';
 
     // ---- 下面两段是纯列表，统一放到文件最末尾 ----
@@ -1047,9 +1108,40 @@ bool backupTick()
   nrTvSeen = false;
   psBufReset(nrTvList);
 
-  while(file.available())
+  while(true)
   {
-    String line = file.readStringUntil('\n');
+    const char *rawLine = nullptr; size_t rawLen = 0;
+    if(!backupReadLine(file, &rawLine, &rawLen)) break;
+
+    // R224：超长旧格式行（playlist=/podfeeds=）直接走 PSRAM，不经 String。
+    const char *eqRaw = (const char *)memchr(rawLine, '=', rawLen);
+    if(eqRaw && rawLen > 1024)
+    {
+      const size_t klen = (size_t)(eqRaw - rawLine);
+      const char *val = eqRaw + 1;
+      const size_t vlen = rawLen - klen - 1;
+      if(klen == 8 && !strncmp(rawLine, "playlist", 8))
+      {
+        if(backupUnescapeToPsram(nrPlaylist, val, vlen, 512U * 1024U))
+        {
+          psAppendBytes(nrPlaylist, "\n", 1, 512U * 1024U);
+          restoreApplied++;
+        }
+        else restoreSkipped++;
+        continue;
+      }
+      if(klen == 8 && !strncmp(rawLine, "podfeeds", 8))
+      {
+        PsBuf tmp;
+        if(backupUnescapeToPsram(tmp, val, vlen, 512U * 1024U) &&
+           tmp.p && podcastSetFeedText(tmp.p)) restoreApplied++;
+        else restoreSkipped++;
+        psBufReset(tmp);
+        continue;
+      }
+    }
+
+    String line(rawLine, rawLen);   // 普通行最多几百字节，内部堆无感
     line.trim();
     if(!line.length() || line[0] == '#')
     {

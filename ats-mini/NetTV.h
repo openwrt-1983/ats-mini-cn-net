@@ -54,6 +54,8 @@ const char * netTvNowTitle();                        // 当前播放频道名（
 uint32_t     fpsAvgMs();                             // 平均帧间隔 ms（播放窗帧率）
 bool         netTvSetList(const char *text);         // 保存整份列表到 /nettv.cfg
 String       netTvListText();                        // 回显当前列表文本
+// R224：PSRAM 版文本生成器，返回 PSRAM 缓冲（调用方 free），零内部堆 String。
+bool         netTvListTextTo(char **out, size_t *len);
 void         netTvVideoDelayApplyOffset(int8_t offDeci); // R191az: 偏移变化同步视频延迟队列
 
 // 用第 idx 个频道起播（读取它的两路 URL 后 enter）；-1 用默认流的兼容入口。

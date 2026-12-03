@@ -10,6 +10,9 @@
 #include <cstring>
 #include <memory>
 #include <utility>
+#if defined(ESP32)
+#include <esp_heap_caps.h>
+#endif
 
 #include "./literals.h"
 
@@ -873,7 +876,12 @@ void AsyncWebServerRequest::_parseMultipartPostByte(uint8_t data, bool last) {
           if (_itemBuffer) {
             free(_itemBuffer);
           }
+#if defined(ESP32)
+          // R224：multipart 上传缓冲 1460B 走 PSRAM，不占内部堆。
+          _itemBuffer = (uint8_t *)heap_caps_malloc(RESPONSE_STREAM_BUFFER_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
           _itemBuffer = (uint8_t *)malloc(RESPONSE_STREAM_BUFFER_SIZE);
+#endif
           if (_itemBuffer == NULL) {
             async_ws_log_e("Failed to allocate");
             _multiParseState = PARSE_ERROR;

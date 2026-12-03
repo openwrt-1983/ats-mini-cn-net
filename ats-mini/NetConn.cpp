@@ -411,6 +411,56 @@ String ncTextSections()
   return(out);
 }
 
+bool ncTextSectionsTo(char **out, size_t *len)
+{
+  static const char *sec[NC_KIND_COUNT] = { "Samba", "WebDAV", "Subsonic" };
+  size_t need = 1;
+  for(int k = 0; k < NC_KIND_COUNT; k++)
+  {
+    need += strlen("# ---- ") + strlen(sec[k]) + strlen(" ----\n");
+    for(int i = 0; i < (int)ncUsed[k]; i++)
+    {
+      NcEntry *e = ncAt(k, i);
+      if(!e) continue;
+      need += strlen(e->name) + 1 + strlen(e->a) + 1 + strlen(e->b) + 1 +
+              strlen(e->c) + 1 + strlen(e->d) + 1 + strlen(e->e) + 1 +
+              strlen(e->f) + 3;
+    }
+  }
+  char *p = (char *)heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if(!p) { *out = nullptr; *len = 0; return(false); }
+  char *q = p;
+  #define NCA(S) do { size_t _n = strlen(S); memcpy(q, (S), _n); q += _n; } while(0)
+  for(int k = 0; k < NC_KIND_COUNT; k++)
+  {
+    NCA("# ---- "); NCA(sec[k]); NCA(" ----\n");
+    for(int i = 0; i < (int)ncUsed[k]; i++)
+    {
+      NcEntry *e = ncAt(k, i);
+      if(!e) continue;
+      NCA(e->name); *q++ = ',';
+      NCA(e->a); *q++ = '|';
+      if(k == NC_KIND_SMB)
+      {
+        NCA(e->b); *q++ = '|'; NCA(e->c); *q++ = '|'; NCA(e->d); *q++ = '\n';
+      }
+      else if(k == NC_KIND_DAV)
+      {
+        NCA(e->c); *q++ = '|'; NCA(e->d); *q++ = '\n';
+      }
+      else
+      {
+        NCA(e->b); *q++ = '|'; NCA(e->c); *q++ = '|'; NCA(e->d); *q++ = '|';
+        NCA(e->e); *q++ = '|'; NCA(e->f); *q++ = '\n';
+      }
+    }
+  }
+  #undef NCA
+  *q = 0;
+  *out = p; *len = (size_t)(q - p);
+  return(true);
+}
+
 bool ncSetText(const char *text, String &err)
 {
   ncEnsure();

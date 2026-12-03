@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <atomic>
+#include <esp_heap_caps.h>
 #include "Podcast.h"
 #include "NetRadio.h"
 #include "SysLog.h"
@@ -150,13 +151,6 @@ static void loadFeeds()
       saveFeeds();
     }
   }
-}
-
-static void stripCdata(String &s)
-{
-  s.replace("<![CDATA[", "");
-  s.replace("]]>", "");
-  s.trim();
 }
 
 //
@@ -351,16 +345,29 @@ uint32_t podcastCountSerial()
   return(countSerial.load());
 }
 
-// "164" or "01:02:03" / "02:03".
-static uint32_t parseDuration(const String &s)
+// R224：在 [start,end) 内找子串，避免 String::substring 造内部堆副本。
+static const char *findInRange(const char *start, const char *end, const char *needle)
+{
+  const size_t nl = strlen(needle);
+  if(nl > (size_t)(end - start)) return(nullptr);
+  for(const char *p = start; p + nl <= end; p++)
+    if(!memcmp(p, needle, nl)) return(p);
+  return(nullptr);
+}
+
+// R224：时长解析的指针版，"164" 或 "01:02:03"。
+static uint32_t parseDurationRaw(const char *s, size_t n)
 {
   uint32_t total = 0;
-  int start = 0;
-  for(int i = 0; i <= (int)s.length(); i++)
+  size_t start = 0;
+  for(size_t i = 0; i <= n; i++)
   {
-    if(i == (int)s.length() || s[i] == ':')
+    if(i == n || s[i] == ':')
     {
-      total = total * 60 + (uint32_t)s.substring(start, i).toInt();
+      uint32_t v = 0;
+      for(size_t j = start; j < i; j++)
+        if(s[j] >= '0' && s[j] <= '9') v = v * 10 + (uint32_t)(s[j] - '0');
+      total = total * 60 + v;
       start = i + 1;
     }
   }
@@ -384,39 +391,53 @@ static bool parseFeed(const char *body, size_t len)
     if(!a) break;
     const char *b = strstr(a, "</item>");
     if(!b) break;
-    String chunk(a, (unsigned)(b - a));
     pos = b + 7;
 
-    int t0 = chunk.indexOf("<title>");
-    int t1 = chunk.indexOf("</title>", t0);
-    if(t0 < 0 || t1 < 0) continue;
-    String title = chunk.substring(t0 + 7, t1);
-    stripCdata(title);
-    if(!title.length()) continue;
+    // R224：正文已在 PSRAM，原先每条 item 再造一个内部堆 String chunk
+    // （带 description 可 >4KB）+ 多次 substring，99 条就是几百次 realloc。
+    // 现在全部在 [a,b) 上做指针扫描，直接拷进 PSRAM 表项。
+    #define FIND_TAG(FROM, TAG) findInRange((FROM), b, (TAG))
+    const char *t0 = FIND_TAG(a, "<title>");
+    if(!t0) continue;
+    const char *t1 = FIND_TAG(t0 + 7, "</title>");
+    if(!t1) continue;
+    const char *tp = t0 + 7;
+    size_t tn = (size_t)(t1 - tp);
+    if(tn >= 9 && !memcmp(tp, "<![CDATA[", 9))
+    {
+      tp += 9; tn -= 9;
+      if(tn >= 3 && !memcmp(tp + tn - 3, "]]>", 3)) tn -= 3;
+    }
+    while(tn && (*tp == ' ' || *tp == '\t' || *tp == '\r' || *tp == '\n')) { tp++; tn--; }
+    while(tn && (tp[tn-1] == ' ' || tp[tn-1] == '\t' || tp[tn-1] == '\r' || tp[tn-1] == '\n')) tn--;
+    if(!tn) continue;
 
-    int e0 = chunk.indexOf("enclosure");
-    int u0 = (e0 >= 0) ? chunk.indexOf("url=\"", e0) : -1;
-    if(u0 < 0) continue;
+    const char *e0 = FIND_TAG(a, "enclosure");
+    if(!e0) continue;
+    const char *u0 = FIND_TAG(e0, "url=\"");
+    if(!u0) continue;
     u0 += 5;
-    int u1 = chunk.indexOf('"', u0);
-    if(u1 <= u0) continue;
-    String url = chunk.substring(u0, u1);
-    if(!url.startsWith("http")) continue;
+    const char *u1 = (const char *)memchr(u0, '"', (size_t)(b - u0));
+    if(!u1 || (size_t)(u1 - u0) < 4 || memcmp(u0, "http", 4)) continue;
 
     uint32_t dur = 0;
-    int d0 = chunk.indexOf("itunes:duration>");
-    if(d0 >= 0)
+    const char *d0 = FIND_TAG(a, "itunes:duration>");
+    if(d0)
     {
       d0 += 17;
-      int d1 = chunk.indexOf('<', d0);
-      if(d1 > d0) dur = parseDuration(chunk.substring(d0, d1));
+      const char *d1 = (const char *)memchr(d0, '<', (size_t)(b - d0));
+      if(d1 && d1 > d0) dur = parseDurationRaw(d0, (size_t)(d1 - d0));
     }
 
     PodItem &it = items[n];
-    strlcpy(it.title, title.c_str(), sizeof(it.title));
-    strlcpy(it.url, url.c_str(), sizeof(it.url));
+    size_t k = tn < sizeof(it.title) - 1 ? tn : sizeof(it.title) - 1;
+    memcpy(it.title, tp, k); it.title[k] = 0;
+    k = (size_t)(u1 - u0);
+    if(k > sizeof(it.url) - 1) k = sizeof(it.url) - 1;
+    memcpy(it.url, u0, k); it.url[k] = 0;
     it.dur = dur > 65535 ? 65535 : (uint16_t)dur;
     n++;
+    #undef FIND_TAG
   }
   if(n <= 0) return(false);
   count = n;
@@ -815,16 +836,30 @@ bool podcastSetFeedText(const char *text)
   return(true);
 }
 
-String podcastFeedText()
+bool podcastFeedTextTo(char **out, size_t *len)
 {
-  if(!feeds) return(String(""));
-  String out;
+  if(!feeds) { *out = nullptr; *len = 0; return(false); }
+  size_t need = 1;
+  for(int i = 0; i < feedCount; i++)
+    need += strlen(feeds[i].name) + 1 + strlen(feeds[i].url) + 1;
+  char *p = (char *)heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if(!p) { *out = nullptr; *len = 0; return(false); }
+  char *q = p;
   for(int i = 0; i < feedCount; i++)
   {
-    out += feeds[i].name;
-    out += ',';
-    out += feeds[i].url;
-    out += '\n';
+    size_t n = strlen(feeds[i].name); memcpy(q, feeds[i].name, n); q += n; *q++ = ',';
+    n = strlen(feeds[i].url); memcpy(q, feeds[i].url, n); q += n; *q++ = '\n';
   }
+  *q = 0;
+  *out = p; *len = (size_t)(q - p);
+  return(true);
+}
+
+String podcastFeedText()
+{
+  char *p = nullptr; size_t n = 0;
+  if(!podcastFeedTextTo(&p, &n)) return(String(""));
+  String out(p, n);
+  free(p);
   return(out);
 }

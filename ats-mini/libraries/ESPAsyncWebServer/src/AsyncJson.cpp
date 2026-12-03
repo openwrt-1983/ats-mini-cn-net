@@ -5,6 +5,9 @@
 #include "AsyncWebServerLogging.h"
 
 #include <utility>
+#if defined(ESP32)
+#include <esp_heap_caps.h>
+#endif
 
 #if ASYNC_JSON_SUPPORT == 1
 
@@ -214,7 +217,12 @@ void AsyncCallbackJsonWebHandler::handleBody(AsyncWebServerRequest *request, uin
 
       // this check allows request->_tempObject to be initialized from a middleware
       if (request->_tempObject == NULL) {
+#if defined(ESP32)
+        // R224：JSON body 最大 16KB，提交表单时走 PSRAM，不占内部堆。
+        request->_tempObject = heap_caps_calloc(total + 1, sizeof(uint8_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
         request->_tempObject = calloc(total + 1, sizeof(uint8_t));  // null-terminated string
+#endif
         if (request->_tempObject == NULL) {
           async_ws_log_e("Failed to allocate");
           request->abort();

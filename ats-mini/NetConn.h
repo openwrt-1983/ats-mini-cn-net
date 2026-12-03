@@ -50,6 +50,8 @@ bool ncSetText(const char *text, String &err);
 
 // 整份文本（分节标题 + 竖线字段），网页框、/netconn.txt、配置备份共用。
 String ncTextSections();
+// R224：PSRAM 版文本生成器，返回 PSRAM 缓冲（调用方 free），零内部堆 String。
+bool ncTextSectionsTo(char **out, size_t *len);
 
 // 从 "# ---- Samba ----" 这类分节标题认出协议，认不出返回 -1。
 int ncKindFromHeader(const char *line);

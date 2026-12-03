@@ -61,6 +61,8 @@ uint32_t podcastCountSerial();               // bumped when a count arrives
 bool podcastSelectFeed(int idx);    // switch feed + load its cache (true = items)
 bool podcastSetFeedText(const char *text);   // web: replace the list
 String podcastFeedText();           // "组名,URL" per line (web textarea)
+// R224：PSRAM 版文本生成器，返回 PSRAM 缓冲（调用方 free），零内部堆 String。
+bool podcastFeedTextTo(char **out, size_t *len);
 
 // Playback: the 播客 list is its own queue (NETRADIO_OWNER_PODCAST), so the
 // knob steps episodes and a finished episode continues with the next one.

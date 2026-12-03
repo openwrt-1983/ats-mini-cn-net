@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
+#include <esp_heap_caps.h>
 #include "Qtfm.h"
 #include "NetRadio.h"
 #include "SysLog.h"
@@ -283,7 +284,8 @@ bool qtfmTableTextTo(char **buf, size_t *len)
 
 String qtfmTableText()
 {
-  // 兼容包装（网页编辑页仍走 String 模板；导出路径已改用 To 版零内部堆）。
+  // 兼容包装，仅留给外部/旧代码调用；当前网页编辑页与备份导出都已改走
+  // qtfmTableTextTo()（PSRAM 缓冲），调用它会造一份内部堆 String，禁止在新路径使用。
   char *b = nullptr; size_t l = 0;
   qtfmTableTextTo(&b, &l);
   return(String(b ? b : ""));
@@ -446,12 +448,39 @@ static bool fetchJson(const char *url, JsonDocument &filter, JsonDocument &doc,
     return(false);
   }
   // rapi.qtfm.cn 用 "Transfer-Encoding: chunked" 返回，而 getStreamPtr() 给的
-  // 是原始 TCP 流，分块长度行（如 "1f4b\r\n"）会一起喂给 JSON 解析器，直接
-  // 解析必然失败。getString() 会按分块头去分块，再交给 ArduinoJson。
-  String body = http.getString();
+  // 是原始 TCP 流，分块长度行（如 "1f4b\r\n"）会一起喂给 JSON 解析器。
+  // R224：writeToStream 同样按分块头解码，但正文直接收进 PSRAM 定长缓冲，
+  // 不再用 http.getString() 在内部堆再放一份（约 24KB，String 扩容翻倍）。
+  constexpr size_t BODY_CAP = 64 * 1024;
+  char *body = (char *)heap_caps_malloc(BODY_CAP + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if(!body)
+  {
+    sysLog("qtfm", "%s PSRAM 缓冲不足", what);
+    http.end();
+    return(false);
+  }
+  struct PsSink : public Stream
+  {
+    PsSink(char *b, size_t cap) : buf(b), cap(cap) {}
+    size_t write(uint8_t c) override { return(write(&c, 1)); }
+    size_t write(const uint8_t *d, size_t n) override
+    {
+      if(len + n > cap) { n = cap - len; overflow = true; }
+      memcpy(buf + len, d, n); len += n; return(n);
+    }
+    int available() override { return(0); }
+    int read() override { return(-1); }
+    int peek() override { return(-1); }
+    void flush() override {}
+    char *buf; size_t cap, len = 0; bool overflow = false;
+  } sink(body, BODY_CAP);
+  http.writeToStream(&sink);
+  body[sink.len] = 0;
   http.end();
+
   const DeserializationError err =
-    deserializeJson(doc, body, DeserializationOption::Filter(filter));
+    deserializeJson(doc, body, sink.len, DeserializationOption::Filter(filter));
+  free(body);
   if(err)
   {
     sysLog("qtfm", "%s JSON %s", what, err.c_str());
@@ -477,9 +506,9 @@ bool qtfmDownload()
   if(WiFi.status() != WL_CONNECTED) return(false);
   // A stream may still be playing while the table is refreshed; the JSON
   // filter keeps the parsed result small, so a lowish heap is acceptable
-  // (ArduinoJson reports OutOfMemory instead of crashing). getString() 还要
-  // 额外放下一整页原文（约 24KB，String 扩容会翻倍），所以门槛高一些。
-  if(ESP.getFreeHeap() < 48000)
+  // (ArduinoJson reports OutOfMemory instead of crashing). R224: 正文已走
+  // PSRAM，内部堆只剩过滤后的小 JsonDocument，门槛可放回正常水平。
+  if(ESP.getFreeHeap() < 16000)
   {
     sysLog("qtfm", "内存不足，下载跳过（堆 %uKB）",
            (unsigned)(ESP.getFreeHeap() / 1024));

@@ -16,10 +16,16 @@
 #include <time.h>
 
 // —————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
-AACDecoder::AACDecoder(Audio& audioRef) : Decoder(audioRef), audio(audioRef), m_neaacdec(std::make_unique<NeaacDecoder>()) {}
+AACDecoder::AACDecoder(Audio& audioRef) : Decoder(audioRef), audio(audioRef)
+{
+    // R224：解码器对象（含 960 个 ps_ptr，约 23KB）整体放 PSRAM；
+    // 失败不回退内部堆，init() 会据此拒绝启动。
+    m_neaacdec.alloc("NeaacDecoder");
+}
 
 // —————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
 bool AACDecoder::init(size_t outBuffSize) {
+    if(!m_neaacdec) return false;   // R224：PSRAM 分配失败，禁止内部堆回退
     m_hAac = m_neaacdec->NeAACDecOpen();
     m_conf = m_neaacdec->NeAACDecGetCurrentConfiguration(m_hAac);
     if (m_conf) { m_conf->outputFormat = FAAD_FMT_32BIT; }

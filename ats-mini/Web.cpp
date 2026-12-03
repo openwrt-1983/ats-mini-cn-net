@@ -82,14 +82,15 @@ static void webUploadEibi(AsyncWebServerRequest *request, const String &filename
                           size_t index, uint8_t *data, size_t len, bool final);
 static bool webParseDateTime(const String &text, uint32_t *epoch);
 
-static String webPage(const char *body, const char *title, std::initializer_list<PageValue> values,
-                      std::initializer_list<PageFragment> fragments = {});
-static const String webRadioPage();
-static const String webMemoryPage();
-static const String webConfigPage();
-static const String webWiFiPage();
-static const String webNetRadioPage();
-static const String webNetTVPage();
+// R224: 所有页面统一 PSRAM 渲染 + 零复制发送，签名带出缓冲长度。
+static const char *webPage(const char *body, const char *title, std::initializer_list<PageValue> values,
+                           std::initializer_list<PageFragment> fragments, size_t *outLen);
+static const char *webRadioPage(size_t *outLen);
+static const char *webMemoryPage(size_t *outLen);
+static const char *webConfigPage(size_t *outLen);
+static const char *webWiFiPage(size_t *outLen);
+static const char *webNetRadioPage(size_t *outLen);   // R222: PSRAM 缓冲 + 零复制发送
+static const char *webNetTVPage(size_t *outLen);
 
 // Apply Config settings on the main task, alongside receiver controls.
 static struct
@@ -353,12 +354,12 @@ bool webTick()
 // Plain-text diagnostics for remote debugging: GET /log. The 运行日志 ring
 // lives in PSRAM; this adds the live player state and the last failure, which
 // are what usually explain why a file or a station would not play.
-static String webLogText()
+static const char *webLogText(size_t *outLen)
 {
   static const char *const stateName[3] = { "IDLE", "CONNECTING", "PLAYING" };
   static const char *const ownerName[4] = { "none", "share", "subsonic", "podcast" };
-  String out;
-  out.reserve(4096);
+  static PsPageBuf out;
+  out.len = 0; out.fail = false;
   out += "ats-mini-cn-net /log\n";
   out += "uptime=";
   out += (unsigned long)(millis() / 1000);
@@ -459,7 +460,8 @@ static String webLogText()
     out += sysLogLine(i);
     out += '\n';
   }
-  return out;
+  *outLen = out.length();
+  return out.c_str();
 }
 
 void webInit()
@@ -484,29 +486,40 @@ void webInit()
     // The status page carries the receiver IP, MAC, SSID and firmware version,
     // so it must not be readable without the same credentials as /config.
     if(!webIsAuthenticated(request)) return request->requestAuthentication();
-    request->send(200, "text/html", webRadioPage());
+    size_t len = 0;
+    const char *page = webRadioPage(&len);
+    request->send(200, "text/html", (const uint8_t *)page, len);
   });
 
   server.on("/memory", HTTP_GET, [] (AsyncWebServerRequest *request) {
     if(!webIsAuthenticated(request)) return request->requestAuthentication();
-    request->send(200, "text/html", webMemoryPage());
+    size_t len = 0;
+    const char *page = webMemoryPage(&len);
+    request->send(200, "text/html", (const uint8_t *)page, len);
   });
   server.on("/memory", HTTP_POST, webSetMemories);
 
   server.on("/config", HTTP_ANY, [] (AsyncWebServerRequest *request) {
     if(!webIsAuthenticated(request)) return request->requestAuthentication();
-    request->send(200, "text/html", webConfigPage());
+    size_t len = 0;
+    const char *page = webConfigPage(&len);
+    request->send(200, "text/html", (const uint8_t *)page, len);
   });
 
   server.on("/wifi", HTTP_GET, [] (AsyncWebServerRequest *request) {
     if(!webIsAuthenticated(request)) return request->requestAuthentication();
-    request->send(200, "text/html", webWiFiPage());
+    size_t len = 0;
+    const char *page = webWiFiPage(&len);
+    request->send(200, "text/html", (const uint8_t *)page, len);
   });
   server.on("/wifi", HTTP_POST, webSetWiFi);
 
   server.on("/netradio", HTTP_GET, [] (AsyncWebServerRequest *request) {
     if(!webIsAuthenticated(request)) return request->requestAuthentication();
-    request->send(200, "text/html", webNetRadioPage());
+    size_t len = 0;
+    const char *page = webNetRadioPage(&len);
+    // R222: 零复制流式发送，PSRAM 缓冲不在内部堆复制一份
+    request->send(200, "text/html", (const uint8_t *)page, len);
   });
   server.on("/netradio", HTTP_POST, webSetNetRadio);
 
@@ -514,7 +527,9 @@ void webInit()
   // 四段格式："分组|频道名|视频URL|音频URL"，音频留空（音频随 /av 同一条流）。
   server.on("/nettv", HTTP_GET, [] (AsyncWebServerRequest *request) {
     if(!webIsAuthenticated(request)) return request->requestAuthentication();
-    request->send(200, "text/html; charset=utf-8", webNetTVPage());
+    size_t len = 0;
+    const char *page = webNetTVPage(&len);
+    request->send(200, "text/html; charset=utf-8", (const uint8_t *)page, len);
   });
   server.on("/nettv", HTTP_POST, [] (AsyncWebServerRequest *request) {
     if(!webAllowWrite(request)) return;
@@ -529,7 +544,9 @@ void webInit()
   // Plain-text diagnostics (player state + PSRAM 运行日志) for remote support.
   server.on("/log", HTTP_GET, [] (AsyncWebServerRequest *request) {
     if(!webIsAuthenticated(request)) return request->requestAuthentication();
-    request->send(200, "text/plain; charset=utf-8", webLogText());
+    size_t len = 0;
+    const char *log = webLogText(&len);
+    request->send(200, "text/plain; charset=utf-8", (const uint8_t *)log, len);
   });
 
   server.on("/screenshot.bmp", HTTP_GET, [] (AsyncWebServerRequest *request) {
@@ -748,12 +765,13 @@ static void webRestoreComplete(AsyncWebServerRequest *request)
     message += "。设备将在几秒内自动重启，重启后按新的设置工作。";
   }
 
-  const String page = webPage(pageRestore, pageRestoreTitle, {
+  size_t len = 0;
+  const char *page = webPage(pageRestore, pageRestoreTitle, {
     {"title", pageRestoreTitle}, {"message", message}
   }, {
-    {"navigation", [](String &out) { webNavigation(out, "/config"); }}
-  });
-  AsyncWebServerResponse *response = request->beginResponse(code, "text/html", page);
+    {"navigation", [](PsPageBuf &out) { webNavigation(out, "/config"); }}
+  }, &len);
+  AsyncWebServerResponse *response = request->beginResponse(code, "text/html", (const uint8_t *)page, len);
   if(!response) return request->send(503, "text/plain", "内存不足，请重试。");
   response->addHeader("Cache-Control", "no-store");
   response->addHeader("Connection", "close");
@@ -998,28 +1016,38 @@ static bool webParseDateTime(const String &text, uint32_t *epoch)
          clockUTCDateTimeToEpoch(year, month, day, hour, minute, second, epoch));
 }
 
-static String webPage(const char *body, const char *title, std::initializer_list<PageValue> values,
-                      std::initializer_list<PageFragment> fragments)
+// R224：所有页面（含 /memory 的 260KB 表格）统一 PSRAM 渲染 + 零复制发送。
+// AsyncProgmemResponse 只借指针不复制，轮转 8 个缓冲避免慢客户端与下一次
+// 渲染撞同一块；每块按需翻倍扩容，平时只占几 KB。
+static const char *webPage(const char *body, const char *title,
+                           std::initializer_list<PageValue> values,
+                           std::initializer_list<PageFragment> fragments,
+                           size_t *outLen)
 {
-  String page;
-  pageReserve(page, sizeof(pageStart) + strlen(title) + strlen(body) + sizeof(pageEnd) + 64);
+  static PsPageBuf sPages[8];
+  static uint8_t sNext = 0;
+  PsPageBuf &page = sPages[(sNext++) & 7];
+  page.len = 0; page.fail = false;   // 复用 PSRAM 缓冲，不释放
   pageAppend(page, pageStart, {{"title", title}});
   pageAppend(page, body, values, fragments);
-  pageReserve(page, sizeof(pageEnd) + 64);
-  // Snapshot after allocating the page, before the HTTP response copies it.
   multi_heap_info_t heap, psram;
   heap_caps_get_info(&heap, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   heap_caps_get_info(&psram, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  char hb[32], hf[32], pb[32], pf[32];
+  snprintf(hb, sizeof(hb), "%.1f", heap.total_allocated_bytes / 1024.0);
+  snprintf(hf, sizeof(hf), "%.1f", heap.total_free_bytes / 1024.0);
+  snprintf(pb, sizeof(pb), "%.1f", psram.total_allocated_bytes / 1024.0);
+  snprintf(pf, sizeof(pf), "%.1f", psram.total_free_bytes / 1024.0);
   pageAppend(page, pageEnd, {
-    {"heap_used", String(heap.total_allocated_bytes / 1024.0, 1)},
-    {"heap_free", String(heap.total_free_bytes / 1024.0, 1)},
-    {"psram_used", String(psram.total_allocated_bytes / 1024.0, 1)},
-    {"psram_free", String(psram.total_free_bytes / 1024.0, 1)}
+    {"heap_used", hb, strlen(hb)}, {"heap_free", hf, strlen(hf)},
+    {"psram_used", pb, strlen(pb)}, {"psram_free", pf, strlen(pf)}
   });
-  return page;
+  if(page.fail) { if(outLen) *outLen = 0; return(""); }
+  if(outLen) *outLen = page.len;
+  return page.c_str();
 }
 
-static const String webRadioPage()
+static const char *webRadioPage(size_t *outLen)
 {
   String ip = "";
   String ssid = "";
@@ -1065,7 +1093,7 @@ static const String webRadioPage()
   const float battVolts = batteryVoltage();
   const String battery = battVolts > 0.1f? String(battVolts, 2) + "V" : String("--");
 
-  const String page = webPage(pageStatus, pageStatusTitle, {
+  const char *page = webPage(pageStatus, pageStatusTitle, {
     {"title", pageStatusTitle},
     {"ip", ip}, {"ssid", ssid},
     {"mac", String(getMACAddress())}, {"version", String(getVersion(true))},
@@ -1074,13 +1102,13 @@ static const String webRadioPage()
     {"rssi", String(rssi)}, {"snr", String(snr)}, {"battery", battery},
     {"reset", resetReasonText()}
   }, {
-    {"navigation", [](String &out) { webNavigation(out, "/"); }}
-  });
+    {"navigation", [](PsPageBuf &out) { webNavigation(out, "/"); }}
+  }, outLen);
   // Leaves a trace on the serial port: if the receiver still restarts when a
   // page is fetched, the log shows whether the page was built and how much RAM
   // was left at that moment.
   Serial.printf("[web] status page %u B, free heap %u, psram %u\n",
-                (unsigned)page.length(), (unsigned)ESP.getFreeHeap(),
+                (unsigned)*outLen, (unsigned)ESP.getFreeHeap(),
                 (unsigned)ESP.getFreePsram());
   return page;
 }
@@ -1189,10 +1217,14 @@ static void webSetMemories(AsyncWebServerRequest *request)
   if(error)
   {
     free(pending);
-    return request->send(400, "text/html", webPage(pageMemoryError, pageMemoryTitle, {
-      {"title", pageMemoryTitle},
-      {"slot", String(slot + 1)}, {"error", error}
-    }));
+    {
+      size_t len = 0;
+      const char *page = webPage(pageMemoryError, pageMemoryTitle, {
+        {"title", pageMemoryTitle},
+        {"slot", String(slot + 1)}, {"error", error}
+      }, {}, &len);
+      return request->send(400, "text/html", (const uint8_t *)page, len);
+    }
   }
 
   setMemories(pending);
@@ -1201,13 +1233,13 @@ static void webSetMemories(AsyncWebServerRequest *request)
   request->redirect("/memory");
 }
 
-static const String webMemoryPage()
+static const char *webMemoryPage(size_t *outLen)
 {
   return webPage(pageMemory, pageMemoryTitle, {
     {"title", pageMemoryTitle}, {"toolbar", pageMemoryToolbar}
   }, {
-    {"navigation", [](String &out) { webNavigation(out, "/memory"); }},
-    {"presets", [](String &out) {
+    {"navigation", [](PsPageBuf &out) { webNavigation(out, "/memory"); }},
+    {"presets", [](PsPageBuf &out) {
       out += F("<DATALIST ID=\"station-names\">");
       for(int i=0 ; i<stationNamePresetCount ; i++)
       {
@@ -1217,7 +1249,7 @@ static const String webMemoryPage()
       }
       out += F("</DATALIST>");
     }},
-    {"rows", [](String &out) {
+    {"rows", [](PsPageBuf &out) {
       for(int j=0 ; j<MEMORY_COUNT ; j++)
       {
         const Memory mem = getMemory(j);
@@ -1229,7 +1261,7 @@ static const String webMemoryPage()
           {"up_disabled", j==0? "DISABLED" : ""},
           {"down_disabled", j==getTotalMemories()-1? "DISABLED" : ""}
         }, {
-          {"bands", [&](String &out) {
+          {"bands", [&](PsPageBuf &out) {
             for(int i=0 ; i<getTotalBands() ; i++)
             {
               bool duplicate = false;
@@ -1241,7 +1273,7 @@ static const String webMemoryPage()
               });
             }
           }},
-          {"modes", [&](String &out) {
+          {"modes", [&](PsPageBuf &out) {
             for(int i=0 ; i<getTotalModes() ; i++)
               pageAppend(out, pageMemoryOption, {
                 {"value", bandModeDesc[i]}, {"selected", mem.freq && mem.mode==i? "SELECTED" : ""}
@@ -1250,10 +1282,11 @@ static const String webMemoryPage()
         });
       }
     }}
-  });
+  }, outLen);
 }
 
-static void webConfigOptions(String &out, const char *const *labels, int count, int selected)
+template<typename Out>
+static void webConfigOptions(Out &out, const char *const *labels, int count, int selected)
 {
   for(int index = 0; index < count; index++)
   {
@@ -1263,7 +1296,7 @@ static void webConfigOptions(String &out, const char *const *labels, int count, 
   }
 }
 
-const String webConfigPage()
+const char *webConfigPage(size_t *outLen)
 {
   int layout, region, stereo, brightness, sleepTimer, sleepMode, offTimer;
   int usbMode, tcpMode, bleMode, rds;
@@ -1309,42 +1342,42 @@ const String webConfigPage()
     {"scroll", reverseScroll? "CHECKED" : ""},
     {"half_step", halfStep? "CHECKED" : ""}, {"zoom", zoom? "CHECKED" : ""}
   }, {
-    {"navigation", [](String &out) { webNavigation(out, "/config"); }},
-    {"usb_options", [&](String &out) { webConfigOptions(out, usbModeDesc, getTotalUSBModes(), usbMode); }},
-    {"tcp_options", [&](String &out) { webConfigOptions(out, tcpModeDesc, getTotalTCPModes(), tcpMode); }},
-    {"ble_options", [&](String &out) { webConfigOptions(out, bleModeDesc, getTotalBluetoothModes(), bleMode); }},
-    {"layout_options", [&](String &out) { webConfigOptions(out, uiLayoutDesc, getTotalUILayouts(), layout); }},
-    {"rds_options", [&](String &out) {
+    {"navigation", [](PsPageBuf &out) { webNavigation(out, "/config"); }},
+    {"usb_options", [&](PsPageBuf &out) { webConfigOptions(out, usbModeDesc, getTotalUSBModes(), usbMode); }},
+    {"tcp_options", [&](PsPageBuf &out) { webConfigOptions(out, tcpModeDesc, getTotalTCPModes(), tcpMode); }},
+    {"ble_options", [&](PsPageBuf &out) { webConfigOptions(out, bleModeDesc, getTotalBluetoothModes(), bleMode); }},
+    {"layout_options", [&](PsPageBuf &out) { webConfigOptions(out, uiLayoutDesc, getTotalUILayouts(), layout); }},
+    {"rds_options", [&](PsPageBuf &out) {
       for(int i=0 ; i<getTotalRDSModes(); i++)
         pageAppend(out, pageConfigThemeOption, {
           {"value", String(i)}, {"selected", rds==i? "SELECTED" : ""}, {"label", rdsMode[i].desc}
         });
     }},
-    {"region_options", [&](String &out) {
+    {"region_options", [&](PsPageBuf &out) {
       for(int i=0 ; i<getTotalFMRegions(); i++)
         pageAppend(out, pageConfigThemeOption, {
           {"value", String(i)}, {"selected", region==i? "SELECTED" : ""}, {"label", fmRegions[i].desc}
         });
     }},
-    {"stereo_options", [&](String &out) { webConfigOptions(out, fmStereoDesc, getTotalFMStereoModes(), stereo); }},
-    {"sleep_options", [&](String &out) { webConfigOptions(out, sleepModeDesc, getTotalSleepModes(), sleepMode); }},
-    {"utc_options", [&](String &out) {
+    {"stereo_options", [&](PsPageBuf &out) { webConfigOptions(out, fmStereoDesc, getTotalFMStereoModes(), stereo); }},
+    {"sleep_options", [&](PsPageBuf &out) { webConfigOptions(out, sleepModeDesc, getTotalSleepModes(), sleepMode); }},
+    {"utc_options", [&](PsPageBuf &out) {
       for(int i=0 ; i<getTotalUTCOffsets(); i++)
         pageAppend(out, pageConfigUtcOption, {
           {"value", String(i)}, {"minutes", String(utcOffsets[i].offset * 15)},
           {"selected", utcOffset==i? "SELECTED" : ""}, {"label", utcOffsets[i].desc}
         });
     }},
-    {"theme_options", [&](String &out) {
+    {"theme_options", [&](PsPageBuf &out) {
       for(int i=0 ; i<getTotalThemes(); i++)
         pageAppend(out, pageConfigThemeOption, {
           {"value", String(i)}, {"selected", themeIndex==i? "SELECTED" : ""}, {"label", theme[i].name}
         });
     }}
-  });
+  }, outLen);
 }
 
-static const String webWiFiPage()
+static const char *webWiFiPage(size_t *outLen)
 {
   String user, pass;
   {
@@ -1369,11 +1402,11 @@ static const String webWiFiPage()
     {"ssid1", ssid1}, {"pass1", pass1}, {"ssid2", ssid2}, {"pass2", pass2},
     {"ssid3", ssid3}, {"pass3", pass3}, {"scan_hidden", scanHidden? "CHECKED" : ""}
   }, {
-    {"navigation", [](String &out) { webNavigation(out, "/wifi"); }},
-    {"wifi_options", [](String &out) {
+    {"navigation", [](PsPageBuf &out) { webNavigation(out, "/wifi"); }},
+    {"wifi_options", [](PsPageBuf &out) {
       webConfigOptions(out, wifiModeDesc, getTotalWiFiModes(), wifiModeIdx);
     }}
-  });
+  }, outLen);
 }
 
 //
@@ -1410,9 +1443,59 @@ static String webEscapeHtml(const String &text)
   return(out);
 }
 
-static const String webNetRadioPage()
+// R222：PSRAM 版 HTML 转义。源可以是 PSRAM 原始缓冲或普通 String；输出全程
+// PSRAM，避免编辑页大文本（蜻蜓 60KB/电台/电视/播客）在内部堆渐增 realloc。
+static void webEscapeHtmlTo(PsPageBuf &out, const char *src, size_t len)
 {
-  String playlist = webEscapeHtml(webNetRadioRead());
+  out.reserve(out.length() + len * 2 + 16);
+  for(size_t i = 0; i < len; i++)
+  {
+    const char ch = src[i];
+    if(ch == '&') out.add("&amp;", 5);
+    else if(ch == '<') out.add("&lt;", 4);
+    else if(ch == '>') out.add("&gt;", 4);
+    else out.add(ch);
+  }
+}
+
+// R222：网络配置页整页走 PSRAM。所有大 textarea 的源文本先装进 PSRAM 缓冲，
+// 以 raw PageValue 传入（pageAppend 直接从 PSRAM 读 + 转义到 PSRAM 输出），
+// 全程零大 String、零内部堆渐增；send 端用 (uint8_t*,len) 零复制流式发出。
+static const char *webNetRadioPage(size_t *outLen)
+{
+  static PsPageBuf bPlaylist, bQtfm, bFavs, bNetconn, bPodfeeds;
+  bPlaylist.len = 0; bPlaylist.fail = false;
+  bQtfm.len = 0;     bQtfm.fail = false;
+  bFavs.len = 0;     bFavs.fail = false;
+  bNetconn.len = 0;  bNetconn.fail = false;
+  bPodfeeds.len = 0; bPodfeeds.fail = false;
+
+  // 播放列表：直接把文件读进 PSRAM（96KB 配置不再经内部堆 String）
+  if(LittleFS.exists(NETRADIO_PATH))
+  {
+    File pf = LittleFS.open(NETRADIO_PATH, "r");
+    if(pf)
+    {
+      char chunk[512];
+      while(pf.available())
+      {
+        size_t got = pf.readBytes(chunk, sizeof(chunk));
+        if(!got) break;
+        bPlaylist.add(chunk, got);
+      }
+      pf.close();
+    }
+  }
+  // 蜻蜓台表：已有 PSRAM 版生成器
+  char *qt = nullptr; size_t qn = 0;
+  if(qtfmTableTextTo(&qt, &qn)) bQtfm.add(qt, qn);
+  // R224：四个 textarea 的数据源也全走 PSRAM 生成器，不再先在内部堆
+  // 构造一份 String（最多 90KB 的频道表）再拷进 PSRAM。
+  char *txt = nullptr; size_t txtLen = 0;
+  if(favTextTo(&txt, &txtLen))       { bFavs.add(txt, txtLen);     free(txt); }
+  if(ncTextSectionsTo(&txt, &txtLen)){ bNetconn.add(txt, txtLen);  free(txt); }
+  if(podcastFeedTextTo(&txt, &txtLen)){ bPodfeeds.add(txt, txtLen); free(txt); }
+
   int bclk, lrc, dout;
   netRadioPins(bclk, lrc, dout);
   char bbuf[8], lbuf[8], dbuf[8], vbuf[8], blbuf[8], slbuf[8], brbuf[8];
@@ -1428,11 +1511,15 @@ static const String webNetRadioPage()
   const int loop = netShareLoopMode();
   const int theme = netRadioTheme();
   const int board = netRadioBoard();
+
+  // 小凭据字段仍走 webEscapeHtml（几十字节，内部堆无感）
   return webPage(pageNetRadio, pageNetRadioTitle, {
-    {"title", pageNetRadioTitle}, {"playlist", playlist},
-    {"qtfmtabs", webEscapeHtml(qtfmTableText())},
-    {"favs", webEscapeHtml(favText())},
-    {"netconn", webEscapeHtml(ncText())},
+    {"title", pageNetRadioTitle},
+    {"playlist", bPlaylist.c_str(), bPlaylist.length()},
+    {"qtfmtabs", bQtfm.c_str(), bQtfm.length()},
+    {"favs", bFavs.c_str(), bFavs.length()},
+    {"netconn", bNetconn.c_str(), bNetconn.length()},
+    {"podfeeds", bPodfeeds.c_str(), bPodfeeds.length()},
     {"bclk", bbuf}, {"lrc", lbuf}, {"dout", dbuf}, {"volume", vbuf},
     {"blank", blbuf}, {"sleep", slbuf}, {"brightness", brbuf},
     {"theme0", theme == 0 ? " SELECTED" : ""},
@@ -1455,7 +1542,6 @@ static const String webNetRadioPage()
     {"dav_url", webEscapeHtml(netShareDavUrl())},
     {"dav_user", webEscapeHtml(netShareDavUser())},
     {"dav_pass", webEscapeHtml(netShareDavPass())},
-    {"podfeeds", webEscapeHtml(podcastFeedText())},
     {"sc_host", webEscapeHtml(subsonicHost())},
     {"sc_port", scPort},
     {"sc_user", webEscapeHtml(subsonicUser())},
@@ -1463,20 +1549,23 @@ static const String webNetRadioPage()
     {"sc_https", subsonicUseHttps() ? " CHECKED" : ""},
     {"sc_path", webEscapeHtml(subsonicPath())}
   }, {
-    {"navigation", [](String &out) { webNavigation(out, "/netradio"); }}
-  });
+    {"navigation", [](PsPageBuf &out) { webNavigation(out, "/netradio"); }}
+  }, outLen);
 }
 
 // R191k 网络电视配置页：和网络播放页共用 pageStart/pageEnd 模板，顶部导航保持在
 // 页面上方原位，频道列表作为下方表格框里的文本框出现，不再手写一份独立的 HTML。
-static const String webNetTVPage()
+static const char *webNetTVPage(size_t *outLen)
 {
-  const String channels = webEscapeHtml(netTvListText());
+  static PsPageBuf bChan;
+  bChan.len = 0; bChan.fail = false;
+  char *ch = nullptr; size_t chLen = 0;
+  if(netTvListTextTo(&ch, &chLen)) { bChan.add(ch, chLen); free(ch); }
   return webPage(pageNetTV, pageNetTVTitle, {
-    {"title", pageNetTVTitle}, {"channels", channels}
+    {"title", pageNetTVTitle}, {"channels", bChan.c_str(), bChan.length()}
   }, {
-    {"navigation", [](String &out) { webNavigation(out, "/nettv"); }}
-  });
+    {"navigation", [](PsPageBuf &out) { webNavigation(out, "/nettv"); }}
+  }, outLen);
 }
 
 // HTML for a successful save that includes a pin change: the device restarts
@@ -1485,11 +1574,12 @@ static const String webNetTVPage()
 static void webNetRadioSavedPins(AsyncWebServerRequest *request,
                                  int bclk, int lrc, int dout)
 {
-  String page = webPage(pageNetRadioSaved, pageNetRadioTitle, {
+  size_t len = 0;
+  const char *page = webPage(pageNetRadioSaved, pageNetRadioTitle, {
     {"title", pageNetRadioTitle},
     {"bclk", String(bclk)}, {"lrc", String(lrc)}, {"dout", String(dout)}
-  }, {});
-  request->send(200, "text/html", page);
+  }, {}, &len);
+  request->send(200, "text/html", (const uint8_t *)page, len);
 }
 
 static bool webNetRadioParsePins(AsyncWebServerRequest *request,
@@ -1783,16 +1873,17 @@ static void webUpdatePage(AsyncWebServerRequest *request, const OtaStatus &statu
   const bool complete = status.phase == OTA_COMPLETE || status.phase == OTA_REBOOT_PENDING;
   const bool available = status.phase == OTA_AVAILABLE;
   const char *refresh = complete? pageUpdateComplete : busy? pageUpdateBusy : "";
-  const String page = webPage(pageUpdate, pageUpdateTitle, {
+  size_t len = 0;
+  const char *page = webPage(pageUpdate, pageUpdateTitle, {
     {"title", pageUpdateTitle},
     {"message", status.message},
     {"action", available? "install" : "check"}, {"disabled", busy || complete? "DISABLED" : ""},
     {"button", available? "Update" : "Check for updates"}, {"refresh", refresh}
   }, {
-    {"navigation", [](String &out) { webNavigation(out, "/update"); }}
-  });
+    {"navigation", [](PsPageBuf &out) { webNavigation(out, "/update"); }}
+  }, &len);
   if(!code) code = status.phase == OTA_FAILED? 400 : 200;
-  AsyncWebServerResponse *response = request->beginResponse(code, "text/html", page);
+  AsyncWebServerResponse *response = request->beginResponse(code, "text/html", (const uint8_t *)page, len);
   if(!response) return request->send(503, "text/plain", "内存不足，请重试。");
   response->addHeader("Cache-Control", "no-store");
   response->addHeader("Connection", "close");
@@ -1900,12 +1991,13 @@ static void webPatchesPage(AsyncWebServerRequest *request)
   bool busy;
   uint8_t selected;
   patchesSnapshot(selected, busy);
-  const String page = webPage(pagePatches, pagePatchesTitle, {
+  size_t len = 0;
+  const char *page = webPage(pagePatches, pagePatchesTitle, {
     {"title", pagePatchesTitle}, {"busy", busy? pagePatchesBusy : ""},
     {"disabled", busy? "DISABLED" : ""}
   }, {
-    {"navigation", [](String &out) { webNavigation(out, "/patches"); }},
-    {"options", [&](String &out) {
+    {"navigation", [](PsPageBuf &out) { webNavigation(out, "/patches"); }},
+    {"options", [&](PsPageBuf &out) {
       for(uint8_t slot = 0; slot <= PATCH_SET_COUNT; slot++)
       {
         if(slot && !patchesModes(slot)) continue;
@@ -1914,7 +2006,7 @@ static void webPatchesPage(AsyncWebServerRequest *request)
         });
       }
     }},
-    {"sets", [&](String &out) {
+    {"sets", [&](PsPageBuf &out) {
       for(uint8_t slot = 1; slot <= PATCH_SET_COUNT; slot++)
       {
         const char *disabled = busy || selected == slot? "DISABLED" : "";
@@ -1929,20 +2021,20 @@ static void webPatchesPage(AsyncWebServerRequest *request)
         pageAppend(out, pagePatchSet, {
           {"slot", String(slot)}, {"name", patchSetNames[slot]}, {"installed", installed}, {"disabled", disabled}
         }, {
-          {"options", [](String &out) {
+          {"options", [](PsPageBuf &out) {
             for(uint8_t mode = 0; mode < PATCH_MODE_COUNT; mode++)
               pageAppend(out, pagePatchOption, {
                 {"value", patchModeNames[mode]}, {"selected", ""}, {"label", patchModeNames[mode]}
               });
           }},
-          {"delete", [&](String &out) {
+          {"delete", [&](PsPageBuf &out) {
             if(modes) pageAppend(out, pagePatchDelete, {{"slot", String(slot)}, {"disabled", disabled}});
           }}
         });
       }
     }}
-  });
-  AsyncWebServerResponse *response = request->beginResponse(200, "text/html", page);
+  }, &len);
+  AsyncWebServerResponse *response = request->beginResponse(200, "text/html", (const uint8_t *)page, len);
   if(!response) return request->send(503, "text/plain", "内存不足，请重试。");
   response->addHeader("Cache-Control", "no-store");
   if(busy) response->addHeader("Refresh", "2; url=/patches");
@@ -2033,14 +2125,15 @@ static void webEibiPage(AsyncWebServerRequest *request)
   for(int i = 0; i < EIBI_URL_COUNT; i++)
     eibiGetCustomUrl(i, urls[i], sizeof(urls[i]));
 
-  const String page = webPage(pageEibi, pageEibiTitle, {
+  size_t len = 0;
+  const char *page = webPage(pageEibi, pageEibiTitle, {
     {"title", pageEibiTitle}, {"status", status}, {"note", note},
     {"url1", String(urls[0])}, {"url2", String(urls[1])}, {"url3", String(urls[2])}
   }, {
-    {"navigation", [](String &out) { webNavigation(out, "/eibi"); }}
-  });
+    {"navigation", [](PsPageBuf &out) { webNavigation(out, "/eibi"); }}
+  }, &len);
 
-  AsyncWebServerResponse *response = request->beginResponse(200, "text/html", page);
+  AsyncWebServerResponse *response = request->beginResponse(200, "text/html", (const uint8_t *)page, len);
   if(!response) return request->send(503, "text/plain", "内存不足，请重试。");
   response->addHeader("Cache-Control", "no-store");
   request->send(response);

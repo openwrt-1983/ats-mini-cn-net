@@ -57,7 +57,8 @@ static const char pageEnd[] PROGMEM = R"HTML(
 </HTML>
 )HTML";
 
-static void webNavigation(String &out, const char *activePage)
+template<typename Out>
+static void webNavigation(Out &out, const char *activePage)
 {
   static const struct { const char *name; const char *path; } pages[] =
   {

@@ -7407,11 +7407,11 @@ void Audio::calculateSpectrum(int32_t* buff, size_t len) {
 
         for (int i = 0; i < m_fft_items.NUM_BANDS; i++) {
             ps_ptr<uint8_t> displayDelay;
-            displayDelay.calloc(FFT_DELAY, nullptr, false);
+            displayDelay.calloc(FFT_DELAY, "displayDelay");   // R224：PSRAM-only
             displayDelay.fifo_reset();
             m_fft_items.delay_display_vec.push_back(std::move(displayDelay));
             ps_ptr<uint8_t> peakDelay;
-            peakDelay.calloc(FFT_DELAY, nullptr, false);
+            peakDelay.calloc(FFT_DELAY, "peakDelay");       // R224：PSRAM-only
             peakDelay.fifo_reset();
             m_fft_items.delay_peak_vec.push_back(std::move(peakDelay));
         }

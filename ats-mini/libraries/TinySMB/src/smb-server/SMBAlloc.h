@@ -56,11 +56,11 @@ struct PsramAllocator {
 #if defined(ESP32) || defined(SMB_RP2350_PSRAM)
     size_t bytes = n * sizeof(T);
 #if defined(ESP32)
+    // R224：严禁回退内部堆。这些 vector 承载 64KB 级 SMB 收发缓冲，
+    // PSRAM 紧张时回退会直接抢走音频/I2S 需要的干净内部块。
     void* p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (p == nullptr) p = heap_caps_malloc(bytes, MALLOC_CAP_8BIT);  // fallback
 #else
     void* p = pmalloc(bytes);
-    if (p == nullptr) p = malloc(bytes);  // fallback
 #endif
     // std::vector (and other containers) never check the returned pointer
     // for null: a failed allocation must be reported somehow, otherwise the

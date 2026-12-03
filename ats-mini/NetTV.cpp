@@ -9,6 +9,7 @@
 #include <WiFiClientSecure.h>   // R191w: https:// 自适应（同一套 avmux 流，TLS 承载）
 #include <FS.h>
 #include <LittleFS.h>
+#include <esp_heap_caps.h>
 
 // R191: network TV over MJPEG ------------------------------------------------
 //
@@ -779,34 +780,62 @@ bool netTvSetList(const char *text)
   return true;
 }
 
-String netTvListText()
+bool netTvListTextTo(char **out, size_t *len)
 {
-  String out;
-  out.reserve(512);
   // R191ay: 回显改回旧两段格式（[分组] + 频道名,视频URL[,音频URL]），和用户
-  // 手写的格式一致，打开配置页不再被悄悄改写成四段。解析两种格式都认、
-  // 保存仍存用户提交的原始文本，这两处获取逻辑不动。
+  // 手写的格式一致，打开配置页不再被悄悄改写成四段。解析两种格式都认。
+  // R224: 直接在 PSRAM 一次算长、一次生成，不再 String += 反复 realloc。
+  size_t need = 1;
   if(channelCount > 0 && tvGroupCount > 0)
   {
     for(int g = 0; g < tvGroupCount; g++)
     {
-      out += '['; out += tvGroups[g].name; out += ']'; out += '\n';
+      need += strlen(tvGroups[g].name) + 3;
       for(int i = 0; i < channelCount; i++)
       {
         if(strcmp(channels[i].group, tvGroups[g].name) != 0) continue;
-        out += channels[i].name;  out += ',';
-        out += channels[i].video;
-        if(channels[i].audio[0]) { out += ','; out += channels[i].audio; }
-        out += '\n';
+        need += strlen(channels[i].name) + 1 + strlen(channels[i].video) + 1;
+        if(channels[i].audio[0]) need += strlen(channels[i].audio) + 1;
       }
     }
-    return out;
   }
-  // 旧格式（单一 video/audio）——同样按两段式回显。
-  out += "[央视]\n网络电视,";
-  out += videoUrl;
-  out += '\n';
-  return out;
+  else need += strlen("[央视]\n网络电视,") + strlen(videoUrl) + 1;
+
+  char *p = (char *)heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if(!p) { *out = nullptr; *len = 0; return(false); }
+  char *q = p;
+  #define NTVA(S) do { size_t _n = strlen(S); memcpy(q, (S), _n); q += _n; } while(0)
+  if(channelCount > 0 && tvGroupCount > 0)
+  {
+    for(int g = 0; g < tvGroupCount; g++)
+    {
+      *q++ = '['; NTVA(tvGroups[g].name); *q++ = ']'; *q++ = '\n';
+      for(int i = 0; i < channelCount; i++)
+      {
+        if(strcmp(channels[i].group, tvGroups[g].name) != 0) continue;
+        NTVA(channels[i].name); *q++ = ','; NTVA(channels[i].video);
+        if(channels[i].audio[0]) { *q++ = ','; NTVA(channels[i].audio); }
+        *q++ = '\n';
+      }
+    }
+  }
+  else
+  {
+    NTVA("[央视]\n网络电视,"); NTVA(videoUrl); *q++ = '\n';
+  }
+  #undef NTVA
+  *q = 0;
+  *out = p; *len = (size_t)(q - p);
+  return(true);
+}
+
+String netTvListText()
+{
+  char *p = nullptr; size_t n = 0;
+  if(!netTvListTextTo(&p, &n)) return(String(""));
+  String out(p, n);
+  free(p);
+  return(out);
 }
 
 // 用第 idx 个频道起播: 把它的两路 URL 覆盖当前 videoUrl/audioUrl 再 enter。

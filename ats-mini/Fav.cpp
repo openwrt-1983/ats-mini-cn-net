@@ -1,6 +1,7 @@
 #include "Common.h"
 #include <LittleFS.h>
 #include <cstring>
+#include <esp_heap_caps.h>
 #include "NetRadio.h"
 #include "Fav.h"
 
@@ -153,18 +154,36 @@ int favIndexOfPath(const char *path)
   return(-1);
 }
 
-String favText()
+bool favTextTo(char **out, size_t *len)
 {
   ensureLoaded();
-  String out;
+  size_t need = 1;
+  for(int i = 0; i < count; i++)
+    need += strlen(LAB(i)) + 1 + strlen(PTH(i)) + 1 +
+            (kinds[i] == FAV_KIND_SMB ? strlen(FAV_TEXT_SMB_PREFIX) : 0);
+  char *p = (char *)heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if(!p) { *out = nullptr; *len = 0; return(false); }
+  char *q = p;
   for(int i = 0; i < count; i++)
   {
-    out += LAB(i);
-    out += ',';
-    if(kinds[i] == FAV_KIND_SMB) out += FAV_TEXT_SMB_PREFIX;
-    out += PTH(i);
-    out += '\n';
+    size_t n = strlen(LAB(i)); memcpy(q, LAB(i), n); q += n; *q++ = ',';
+    if(kinds[i] == FAV_KIND_SMB)
+    {
+      n = strlen(FAV_TEXT_SMB_PREFIX); memcpy(q, FAV_TEXT_SMB_PREFIX, n); q += n;
+    }
+    n = strlen(PTH(i)); memcpy(q, PTH(i), n); q += n; *q++ = '\n';
   }
+  *q = 0;
+  *out = p; *len = (size_t)(q - p);
+  return(true);
+}
+
+String favText()
+{
+  char *p = nullptr; size_t n = 0;
+  if(!favTextTo(&p, &n)) return(String(""));
+  String out(p, n);
+  free(p);
   return(out);
 }
 

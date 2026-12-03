@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../Audio.h"
+#include "../psram_unique_ptr.hpp"
 #include "libfaad/aac_defines.h"
 #include "libfaad/aac_settings.h"
 #include "libfaad/aac_structs.h"
@@ -70,7 +71,9 @@ class AACDecoder : public Decoder {
     uint8_t                       m_aacProfile = 0;
     uint16_t                      m_validSamples = 0;
     float                         m_compressionRatio = 1;
-    std::unique_ptr<NeaacDecoder> m_neaacdec;
+    // R224：NeaacDecoder 内含 960 个 ps_ptr 包装器（约 23KB），
+    // 整体放 PSRAM，不再让 std::make_unique 落在内部堆。
+    ps_ptr<NeaacDecoder> m_neaacdec;
 
     struct AudioSpecificConfig {
         uint8_t audioObjectType;

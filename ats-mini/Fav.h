@@ -27,6 +27,8 @@ int  favKind(int idx);
 int  favIndexOfPath(const char *path);   // -1 when not in the list
 
 String favText();                         // 网页文本框内容（"名称,路径"）
+// R224：PSRAM 版文本生成器，返回 PSRAM 缓冲（调用方 free），零内部堆 String。
+bool favTextTo(char **out, size_t *len);
 bool favSetText(const char *text, String &err);  // 网页保存，失败时 err 带原因
 
 #endif // FAV_H

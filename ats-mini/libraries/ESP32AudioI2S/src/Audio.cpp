@@ -4359,7 +4359,13 @@ void Audio::processLocalFile() {
         m_audioDataSize = 0;
         m_audioDataStart = 0;
         m_f_allDataReceived = false;
-        m_prlf.timeout = 40000; // ms (R169: embedded-lyric ID3 ~2MB + SMB slow read => first sound 5~20s; 25s still starves slow files)
+        // R249: 本地/SMB 路径的头部超时跟播客 processWebFile 对齐——90 秒「无进展」
+        // 才判死，读到数据就重新计时。原 40 秒「绝对超时」从打开文件起算、中途
+        // 读到数据也不重置：gdg.m4a 这类内嵌歌词/大封面的文件，SMB 读 2MB ID3 +
+        // 两次 74773 回跳就吃掉大半时间，40 秒一到直接判「无法解码」，但其实音频
+        // 还没读到。播客那条路径本来就是 90s + 读到数据重置，所以同一个文件在
+        // 播客能播、在本地不能播。这里只改本地路径，不碰播客 m_pwf.timeout。
+        m_prlf.timeout = 90000; // ms (R249: no-progress timeout; reset on every read)
         dbgHdrReads = dbgHdrReadUs = dbgHdrBytes = 0;
         dbgAhCalls = dbgAhUs = 0;
         // R165：本地/SMB 路径也起算首声耗时与起播 5 秒内 underrun（镜像 processWebFile）。
@@ -4386,7 +4392,12 @@ void Audio::processLocalFile() {
     uint32_t _dbgT0 = micros();
     m_prlf.bytesAddedToBuffer = audioFileRead(InBuff.getWritePtr(), min(m_prlf.availableBytes, (uint32_t)UINT16_MAX));
     uint32_t _dbgT1 = micros();
-    if (m_prlf.bytesAddedToBuffer > 0) { InBuff.bytesWritten(m_prlf.bytesAddedToBuffer); }
+    if (m_prlf.bytesAddedToBuffer > 0) {
+        InBuff.bytesWritten(m_prlf.bytesAddedToBuffer);
+        // R249: 有数据在流动就不算卡死，重置无进展计时（镜像播客 m_pwf.ctime 的处理）。
+        // 慢但正常的 SMB 大文件能等得起；真坏文件（一直读不到数据）90 秒照样判死。
+        m_prlf.ctime = millis();
+    }
     if (!m_f_stream) { dbgHdrReads++; dbgHdrReadUs += _dbgT1 - _dbgT0; dbgHdrBytes += m_prlf.bytesAddedToBuffer; }
     if (m_audioDataSize && m_audioFilePosition >= m_audioDataSize) {
         if (!m_f_allDataReceived) m_f_allDataReceived = true;
@@ -4413,6 +4424,51 @@ void Audio::processLocalFile() {
                 uint32_t _dbgA0 = micros();
                 InBuff.bytesWasRead(readAudioHeader(InBuff.readSpace()));
                 dbgAhCalls++; dbgAhUs += micros() - _dbgA0;
+            }
+            // R249 / 规则 29：本地/SMB 路径也掐封面。镜像播客 processWebFile 的
+            // R213/R215——非渐进 M4A 只要 ASC + mdat 位置 + stsz 分帧表齐全，
+            // 就直接 seek 回 mdat 起播，不再把尾部 moov 里的 udta/meta/ilst/covr
+            // 封面读进 InBuff（封面只记位置、不消费，播放用不上）。此前本地路径
+            // 完全没有这套逻辑，gdg.m4a 这类内嵌封面文件只能逐字节读完整头部，
+            // 40 秒绝对超时一到就误判「无法解码」。只改本地路径，m_prlf.ctime；
+            // stsz 10 秒不来就放弃 seek 表直接起播（牺牲断点精度保住能听），
+            // audioFileSeek 失败则回退原状态机，绝不破坏播放。
+            if (m_codec == CODEC_M4A && !m_m4aHdr.progressive && m_controlCounter != 100) {
+                const bool hdrInfoReady = m_M4A_ascLen > 0 && m_m4aHdr.objectTypeIndicator &&
+                                          m_m4aHdr.mdat_startPos > 0 && m_m4aHdr.sizeof_mdat > 8;
+                const bool stszReady = m_m4aHdr.stsz_num_entries > 0 && m_m4aHdr.stsz_table_pos > 0;
+                if (!hdrInfoReady || stszReady || m_controlCounter == 100) {
+                    m4aHdrStallSince = 0;
+                } else if (!m4aHdrStallSince) {
+                    m4aHdrStallSince = millis();
+                }
+                const bool stszLate = hdrInfoReady && !stszReady && m4aHdrStallSince &&
+                                      (uint32_t)(millis() - m4aHdrStallSince) >= 10000;
+                if (hdrInfoReady && (stszReady || stszLate)) {
+                    AUDIO_LOG_WARN("R249 local skipCover stszLate={} -> mdat {}",
+                                   (int)stszLate, (unsigned long)m_m4aHdr.mdat_startPos);
+                    if (audioFileSeek(m_m4aHdr.mdat_startPos) >= 0) {
+                        InBuff.reset();
+                        m_f_allDataReceived = false;
+                        m_prlf.ctime = millis();
+                        m_audioDataStart = m_m4aHdr.mdat_startPos;
+                        m_audioDataSize = m_m4aHdr.sizeof_mdat - 8;
+                        if (stszReady) {
+                            m_stsz_numEntries = m_m4aHdr.stsz_num_entries;
+                            m_stsz_position = m_m4aHdr.stsz_table_pos;
+                        } else {
+                            m_stsz_numEntries = 0;
+                            m_stsz_position = 0;
+                            AUDIO_LOG_WARN("R249 local no stsz table, resume/seek degraded");
+                        }
+                        if (m_audio_file_duration)
+                            m_nominal_bitrate = (m_audioDataSize * 8) / m_audio_file_duration;
+                        m_controlCounter = M4A_OKAY;
+                        return;
+                    }
+                    AUDIO_LOG_ERROR("R249 local back-to-mdat failed at {}",
+                                    (unsigned long)m_m4aHdr.mdat_startPos);
+                }
             }
             if (m_controlCounter == 100) {
                 if (m_audioDataStart > 0) { m_prlf.audioHeaderFound = true; }

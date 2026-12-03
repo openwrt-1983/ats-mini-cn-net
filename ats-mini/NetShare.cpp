@@ -1389,7 +1389,16 @@ bool netShareBrowsePending()
 void netShareTrimMemory(bool keepEntries)
 {
   // 读取中不动；只回收空闲资源。
-  if(browseBusy.load() || browseState.load() != 0) return;
+  // R239（2026-12-03）：原判断 `browseState != 0` 把「3成功/4失败但结果没人
+  // 取走」也当成忙，直接 return——播客浏览完列表后状态一直停在 3，于是
+  // netShareTrimMemory 每次调用都被跳过，20KB 浏览任务栈常驻内部堆，日志
+  // 反复打「回收浏览任务(轻度)」却堆纹丝不动（26/13KB），切下一集凑不出
+  // 16KB 被拒、2 秒重启自愈，崩完回来才是「网络播放菜单点不动」。
+  // 只有 1已登记/2执行中 才是真正在读、不能碰；3/4 是完成态，结果若没人
+  // 取走本来就会被下次 BrowseStart 作废，可安全回收，界面下一次要列表会
+  // 重新发请求。browseBusy 是改写 entries 的标志，同样必须避开。
+  const int bst = browseState.load();
+  if(browseBusy.load() || bst == 1 || bst == 2) return;
 
   if(!keepEntries)
   {

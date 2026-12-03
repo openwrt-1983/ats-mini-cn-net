@@ -8160,6 +8160,45 @@ static void sysInfoCollect(String *items, int &n)
   if(sysInfoTop < 0) sysInfoTop = 0;
 }
 
+// R248（2026-12-03）：系统信息页读数签名（FNV-1a）。按阿龙要求改回 R241 的
+// 整屏绘制（一次性 pushSprite，肉眼看不见擦除过程=不闪，温度/时间照旧实时变），
+// 但加一道差异门：只有读数真的变了才请求整屏重绘，没变一个像素都不碰。
+// 签名只用栈上整数，不额外占堆，符合 PSRAM 硬规矩。
+static uint32_t sysInfoHash(const String *items, int n)
+{
+  uint32_t h = 2166136261u;
+  for(int i = 0; i < n; i++)
+  {
+    const char *p = items[i].c_str();
+    while(*p) { h ^= (uint8_t)(*p++); h *= 16777619u; }
+    h ^= 0xFF; h *= 16777619u;   // 行分隔，避免 "ab"+"c" 与 "a"+"bc" 同签
+  }
+  return(h);
+}
+
+static uint32_t sysInfoLastSig = 0;
+static bool     sysInfoLastSigValid = false;
+
+// 每秒查一次系统信息页读数：变了就返回 true 触发整屏重绘，没变就不刷。
+// 只在系统信息页打开时工作；关页清掉签名，下次打开立刻刷第一帧。
+bool netSysInfoTick()
+{
+  if(!playerSysUi) { sysInfoLastSigValid = false; return(false); }
+  static uint32_t lastAt = 0;
+  const uint32_t now = millis();
+  if(lastAt && (uint32_t)(now - lastAt) < 1000) return(false);
+  lastAt = now;
+
+  String items[40];
+  int n = 0;
+  sysInfoCollect(items, n);          // 慢的 LittleFS 用量已缓存 10 秒，这里很轻
+  const uint32_t sig = sysInfoHash(items, n);
+  if(sysInfoLastSigValid && sig == sysInfoLastSig) return(false);  // 没变：不碰
+  sysInfoLastSig = sig;
+  sysInfoLastSigValid = true;
+  return(true);                      // 变了：整屏重绘这一帧
+}
+
 // R245: 整屏绘制版（打开页面/旋转/关闭那几帧才走），保留原样。
 static void drawNetSystemInfo()
 {

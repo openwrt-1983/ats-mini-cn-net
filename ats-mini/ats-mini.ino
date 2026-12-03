@@ -18,7 +18,7 @@
 // =================================
 // INCLUDE FILES
 // =================================
-// build-tag b332
+// build-tag b333
 
 #include "Common.h"
 #include <Wire.h>
@@ -1324,11 +1324,13 @@ void loop()
     if(netPlayPodcastTick())
       needRedraw = true;
 
-    // R246: 系统信息 / 运行日志页的整屏定时重绘已停用。R245 的
-    // netSysInfoFastTick() 每秒只刷右侧 pane 那一小块（tft 直画），这里若再
-    // 每 500ms 触发 drawScreen() 整屏重画（一帧实测 600ms），等于每秒堵播放
-    // 1.2 秒，就是"卡卡卡"的病因。读数页交给局部快刷；旋转翻页/点击仍走
-    // handleRotation/点击路径各自的整屏重绘，不受影响。
+    // R248（2026-12-03）：按阿龙要求，系统信息页改回 R241 的整屏绘制——
+    // 一次性 pushSprite，肉眼看不见擦除过程（不闪），温度/时间照旧实时变。
+    // 但不再无脑每秒重画：netSysInfoTick() 每秒比一次读数签名，只有变了才
+    // 请求整屏重绘，没变一个像素不碰。R245 的 tft 直画快刷是"擦掉再逐行
+    // 写"，肉眼看得见那一闪，已停用。旋转翻页/点击仍走各自重绘路径。
+    if(netSysInfoTick())
+      needRedraw = true;
 
     // The MP3-player style now-playing screen animates its spectrum bars and
     // moves the progress dot. Long station / file names scroll in the pane, so
@@ -1958,10 +1960,9 @@ void loop()
   // 电平条最后画：整屏推送之后再把这一小块盖上去，不会被旧的一帧覆盖，
   // 即使某次全屏重画很慢，条子也会在这一轮结束时立刻更新。
   if(currentCmd == CMD_NETPLAY) netLevelMeterFastTick();
-  // R245: 系统信息页每秒局部快刷（tft 直画 pane 文字区），取代 R241 的整屏
-  // 重绘——后者一帧 600ms，等于每秒堵播放 0.6 秒。放在整屏推送之后，数据实时
-  // 且不再抢解码 CPU。
-  if(currentCmd == CMD_NETPLAY) netSysInfoFastTick();
+  // R248: R245 的 tft 直画局部快刷已停用（擦掉再逐行写，肉眼看得见一闪）。
+  // 系统信息页改走上面 netSysInfoTick() 的差异门 + 整屏一次性绘制，不闪、
+  // 温度实时；此处不再每轮补画。
 
   // 目录缓存补写：只在没播放、没在读目录、列表没换过时写一次 LittleFS。
   // 绝不能放在后台浏览任务里写（写 Flash 与重绘、Wi-Fi 中断撞车会 panic）。

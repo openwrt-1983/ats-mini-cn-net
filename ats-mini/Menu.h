@@ -78,7 +78,8 @@ bool netPlayPodcastTick();       // 播客订阅后台拉取结果; true = redra
 bool netShareLoadingTick();      // async folder listing finished; true = redraw
 bool mediaHeadTick();            // async 文件头探测 finished; true = redraw
 void netLevelMeterFastTick();    // 只重画右上角电平条那一小块
-void netSysInfoFastTick();       // R245: 系统信息页每秒局部快刷（只刷 pane 文字区，不整屏重绘）
+bool netSysInfoTick();           // R248: 系统信息页差异门——读数变了才请求整屏重绘（不闪）
+void netSysInfoFastTick();       // R245 保留未调用：tft 直画擦除重建会闪，已停用
 bool netPlayScreenOff();         // the 熄屏 timer blanked the panel
 bool netPlayWakePanel();         // wake a blanked panel only (no command); true = it was off
 void netPlayHoldHint(uint8_t mode); // centred hold prompt: 0 none, 1 "←返回", 2 "设置", 3 "选择电台→", 4 "←输入搜台"

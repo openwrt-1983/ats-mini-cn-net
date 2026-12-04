@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>全网搜索 · 电台与播客（纯静态版）</title>
+<style>
+  :root{
+    --bg:#f7f8fa; --card:#fff; --ink:#1f2329; --sub:#646a73; --line:#e5e6eb;
+    --brand:#2563eb; --brand-soft:#eff4ff; --ok:#0f9d58; --warn:#d97706;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+  .wrap{max-width:1020px;margin:0 auto;padding:0 20px 60px}
+  .banner{width:calc(100% + 40px);margin:0 -20px 16px 0;padding:34px 20px;box-sizing:border-box;
+    background:linear-gradient(135deg,#1a5fb4,#6a3fb5 60%,#b13fb5);color:#fff;font-size:26px;font-weight:700;
+    letter-spacing:2px;text-align:center;border-radius:0 0 14px 14px}
+  h1{font-size:20px;margin:0 0 4px;font-weight:600}
+  .lead{color:var(--sub);font-size:13px;margin:0 0 14px}
+  /* —— 界面与 exe 一模一样的布局 —— */
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:14px}
+  .krow{display:flex;gap:16px;align-items:flex-start}
+  .kleft{width:25%;min-width:200px;max-width:300px;flex:none}
+  .kright{flex:1;min-width:0}
+  .klabel{font-size:13px;color:var(--sub);margin-bottom:6px}
+  #keywords{width:100%;height:100px;font-size:14px;padding:8px 10px;border:1px solid var(--line);
+    border-radius:8px;background:var(--card);outline:none;resize:vertical;line-height:1.5}
+  #keywords:focus{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
+  .btnrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  button{font-size:14px;padding:9px 16px;border:none;border-radius:8px;cursor:pointer;background:var(--brand);color:#fff}
+  button.gray{background:#e5e6eb;color:var(--ink)}
+  button:hover{opacity:.9} button:disabled{opacity:.5;cursor:not-allowed}
+  #uiStatus{font-size:12px;font-weight:600;align-self:center;color:var(--sub)}
+  #uiStatus.ok{color:#0f8a3c}#uiStatus.busy{color:#0a66d0}#uiStatus.bad{color:#d3353b}
+  .optrow{display:flex;gap:14px;align-items:center;font-size:13px;color:var(--sub);margin-top:12px;flex-wrap:wrap}
+  .optrow select,.optrow input[type=text]{font-size:13px;padding:6px 8px;border:1px solid var(--line);
+    border-radius:6px;background:var(--card);outline:none}
+  .optrow input[type=text]{width:170px}
+  #proxyStat{font-size:12px;padding:3px 10px;border-radius:12px;background:#e8f1fd;color:#0a66d0}
+  .boxes{display:flex;gap:0;margin-top:14px;align-items:stretch}
+  .boxcol{display:flex;flex-direction:column;flex:3;min-width:0}
+  .boxcol.src{flex:2;border-left:6px solid var(--bg);padding-left:0;margin-left:0}
+  .boxcol .klabel{margin-bottom:6px}
+  .mono{flex:1;min-height:220px;font-family:Consolas,"Microsoft YaHei",monospace;font-size:12px;
+    padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#fafbfc;
+    outline:none;white-space:pre;overflow:auto;color:var(--ink)}
+  #srcBox{white-space:pre-wrap;overflow:auto}
+  .result-head{display:flex;gap:10px;align-items:center;margin:18px 0 4px}
+  .result-head h2{font-size:15px;margin:0;font-weight:600}
+  .list{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+  .item{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .item a.title{font-size:15px;font-weight:600;color:var(--brand);text-decoration:none;line-height:1.45}
+  .item a.title:hover{text-decoration:underline}
+  .meta{font-size:12px;color:var(--sub);margin-top:6px;display:flex;gap:10px;flex-wrap:wrap}
+  .tag{background:#f2f3f5;border-radius:5px;padding:2px 7px}
+  .snippet{font-size:13px;color:#4e5969;line-height:1.6;margin-top:8px}
+  .row{display:flex;gap:10px;align-items:flex-start}
+  .play{font-size:12px;padding:6px 12px;background:var(--ok);color:#fff;border:none;border-radius:8px;cursor:pointer;flex:none;text-decoration:none;display:inline-block}
+  .empty{text-align:center;color:var(--sub);padding:36px 0;font-size:14px}
+  .err{background:#fff1f0;border:1px solid #ffccc7;color:#a8071a;padding:12px 14px;border-radius:10px;font-size:13px;margin-top:12px}
+  audio{width:100%;margin-top:10px}
+  footer{font-size:12px;color:var(--sub);margin-top:30px;line-height:1.8;border-top:1px solid var(--line);padding-top:16px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="banner">全网搜索 · 电台与播客</div>
+  <h1>全网搜索 · 电台与播客</h1>
+  <p class="lead">纯静态单文件版：双击本网页即可用，不需要启动任何服务、不需要 Python。搜索逻辑全部内置在页面里。</p>
+
+  <!-- 关键词区：左窄（框高 50px、宽约 1/4），右侧紧凑三行：模式/条数、代理/状态、按钮/状态（同 exe v1766 布局） -->
+  <div class="panel">
+    <div class="krow">
+      <div class="kleft">
+        <div class="klabel">关键词（每行一个）：</div>
+        <textarea id="keywords" placeholder="要搜的词，一行一个（默认「音乐」）">音乐</textarea>
+      </div>
+      <div class="kright">
+        <div class="optrow" style="margin-top:0">
+          <span>模式：</span>
+          <select id="mode"></select>
+          <span>搜索条数：</span>
+          <input type="text" id="limit" value="99">
+        </div>
+        <div class="optrow" style="margin-top:8px">
+          <span>代理：</span>
+          <input type="text" id="proxy" placeholder="127.0.0.1:7890">
+          <span id="proxyStat">网页版自动使用浏览器的系统代理</span>
+        </div>
+        <div class="btnrow" style="margin-top:8px">
+          <button id="go">开始搜索</button>
+          <button id="dl" class="gray" disabled title="搜索完成后可下载全部结果：结果多自动打 zip 包，少则单个 txt">下载全部结果</button>
+          <button id="clear" class="gray">清空日志</button>
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-size:13px;color:var(--sub)">
+            <input type="checkbox" id="probe" checked> 探测数据流（✔可播放 / ✘无数据流，稍慢）
+          </label>
+          <span id="uiStatus">状态：就绪</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 左：运行日志（3/5） 右：数据来源（2/5），与 exe 一致 -->
+    <div class="boxes">
+      <div class="boxcol">
+        <div class="klabel">运行日志：</div>
+        <div id="logBox" class="mono">（点「开始搜索」后，这里显示运行日志）</div>
+      </div>
+      <div class="boxcol src">
+        <div class="klabel">数据来源（当前模式搜哪些网站）：</div>
+        <div id="srcBox" class="mono"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 搜索结果 -->
+  <div class="result-head">
+    <h2>搜索结果</h2>
+    <span id="msg" style="font-size:12px;color:var(--sub)">输入关键词后点「开始搜索」。</span>
+  </div>
+  <div id="err" class="err" style="display:none"></div>
+  <div id="list" class="list"></div>
+
+  <footer>
+    <b>纯静态版说明：</b>本网页只有一个 index.html 文件，双击打开即用，不调用任何本地服务。<br>
+    电台（Radio Browser）、播客（Apple）、Podbean、Anchor.fm 由浏览器直接请求官方接口；<br>
+    喜马拉雅 / 小宇宙 / 蜻蜓FM / 荔枝FM 需要抓网页搜索结果，浏览器有跨域限制，
+    会自动经公共 CORS 中转尝试——若中转不可用，这几类可能搜不到，届时请用 exe 版（结果一模一样）。<br>
+    需要 汇总-电台.txt / 汇总-播客.txt / report.html 等「搜索结果」文件也请用 exe 版；本网页专注即时搜索和试听。<br>
+    本工具不上传你的搜索内容；网络请求自动走浏览器配置的系统代理。
+  </footer>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+// ===== 模式菜单与数据来源文案（与 exe modeMenu / srcInfo 同一份） =====
+const MODES = [
+  {label:'搜索全部', value:'all'},
+  {label:'网络电台', value:'radio'},
+  {label:'播客(Apple)', value:'podcast'},
+  {label:'喜马拉雅', value:'ximalaya'},
+  {label:'小宇宙播客', value:'xiaoyuzhou'},
+  {label:'蜻蜓FM', value:'qingting'},
+  {label:'荔枝FM', value:'lizhi'},
+  {label:'Podbean', value:'podbean'},
+  {label:'Anchor.fm', value:'anchor'},
+];
+const SRC_INFO = {
+  all:'Radio Browser 电台库（真实音频流，可直接播放）\n\nApple Podcasts（官方 API，返回 RSS 订阅地址）\n\nPodbean（feed.podbean.com RSS，可直接播放）\n\nAnchor.fm（anchor.fm RSS，可直接播放）\n\n喜马拉雅（节目页）\n\n小宇宙播客（节目页）\n\n蜻蜓FM（节目页）\n\n荔枝FM（节目页）\n\n※ 节目页若无音频流，探测后会标「✘无数据流」',
+  radio:'Radio Browser 全球电台库 —— 返回真实音频流地址，可直接播放',
+  podcast:'Apple Podcasts 官方 API —— 返回 RSS 订阅地址（含各大托管平台的播客）',
+  ximalaya:'喜马拉雅（ximalaya.com）—— 节目主页；若探测不到音频流会标「✘无数据流」',
+  xiaoyuzhou:'小宇宙播客（xiaoyuzhoufm.com）—— 节目主页；若探测不到音频流会标「✘无数据流」',
+  qingting:'蜻蜓FM（qingting.fm）—— 节目主页；若探测不到音频流会标「✘无数据流」',
+  lizhi:'荔枝FM（lizhi.fm）—— 节目主页；若探测不到音频流会标「✘无数据流」',
+  podbean:'Podbean 托管播客 —— feed.podbean.com 的 RSS 地址，可直接播放',
+  anchor:'Anchor.fm 托管播客 —— anchor.fm 的 RSS 地址，可直接播放',
+};
+// 垂直平台（与爬虫 PLATFORM_SITES 同一份）
+const PLATFORM_SITES = {
+  ximalaya:'喜马拉雅',
+  xiaoyuzhou:'小宇宙播客',
+  qingting:'蜻蜓FM',
+  lizhi:'荔枝FM',
+};
+const PLATFORM_QUERY = { ximalaya:'site:ximalaya.com', xiaoyuzhou:'site:xiaoyuzhoufm.com', qingting:'site:qingting.fm', lizhi:'site:lizhi.fm' };
+// 播客托管平台（与爬虫 FEED_SITES 同一份）
+const FEED_SITES = { podbean:'podbean.com', anchor:'anchor.fm' };
+
+let running = false;
+
+function esc(s){return (s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function stripTags(s){return (s||'').replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim();}
+
+// ===== 运行日志框 =====
+function log(s){
+  const box = $('logBox');
+  if(box.textContent.startsWith('（点')) box.textContent = '';
+  box.textContent += s + '\n';
+  box.scrollTop = box.scrollHeight;
+}
+
+// ===== 搜索引擎 1：Radio Browser（官方接口支持跨域，浏览器直连） =====
+const RB_MIRRORS = ['https://de1.api.radio-browser.info','https://nl1.api.radio-browser.info','https://at1.api.radio-browser.info','https://fi1.api.radio-browser.info'];
+async function searchRadio(q, limit){
+  for(const base of RB_MIRRORS){
+    try{
+      const params = new URLSearchParams({hidebroken:'true', order:'clickcount', reverse:'true', limit:String(limit)});
+      if(q) params.set('name', q); else params.set('countrycode','CN');
+      const r = await fetch(base + '/json/stations/search?' + params.toString(), {signal: AbortSignal.timeout(15000)});
+      if(!r.ok) continue;
+      const data = await r.json();
+      return data.filter(s => (s.url_resolved || s.url || '').startsWith('http')).map(s => ({
+        title:(s.name||'').trim(), url:s.url_resolved || s.url,
+        snippet:(s.tags||'').slice(0,100),
+        country:s.country||'', codec:s.codec||'',
+        source:'Radio Browser', kind:'radio', site:'Radio Browser',
+      }));
+    }catch(e){ /* 换下一个镜像 */ }
+  }
+  return null; // 全部镜像失败
+}
+
+// ===== 搜索引擎 2：Apple Podcasts（JSONP，免跨域限制） =====
+function jsonp(url){
+  return new Promise((resolve, reject) => {
+    const cb = 'jsonp_' + Math.random().toString(36).slice(2);
+    const s = document.createElement('script');
+    const timer = setTimeout(() => { cleanup(); reject(new Error('timeout')); }, 15000);
+    function cleanup(){ clearTimeout(timer); delete window[cb]; s.remove(); }
+    window[cb] = data => { cleanup(); resolve(data); };
+    s.src = url + '&callback=' + cb;
+    s.onerror = () => { cleanup(); reject(new Error('load error')); };
+    document.head.appendChild(s);
+  });
+}
+async function searchItunes(q, limit, domainFilter){
+  const term = (q || '').trim() || 'podcast';
+  const url = 'https://itunes.apple.com/search?term=' + encodeURIComponent(term) +
+              '&entity=podcast&limit=' + Math.min(Math.max(limit, 1), 200);
+  const data = await jsonp(url);
+  const results = (data && data.results) || [];
+  const out = [];
+  for(const r of results){
+    const feed = (r.feedUrl || '').trim();
+    if(domainFilter && (!feed || !feed.toLowerCase().includes(domainFilter))) continue;
+    const title = (r.collectionName || '').trim();
+    if(!title) continue;
+    out.push({
+      title: title, url: feed || (r.collectionViewUrl || ''),
+      feed: feed || '', snippet: stripTags(r.description || '').slice(0,180),
+      author: (r.artistName || '').trim(),
+      source: domainFilter === FEED_SITES.podbean ? 'Podbean' :
+              domainFilter === FEED_SITES.anchor ? 'Anchor.fm' : 'Apple Podcasts',
+      kind: 'podcast', site: domainFilter === FEED_SITES.podbean ? 'Podbean' :
+              domainFilter === FEED_SITES.anchor ? 'Anchor.fm' : 'Apple Podcasts',
+    });
+    if(out.length >= limit) break;
+  }
+  return out;
+}
+
+// ===== 搜索引擎 3：Bing 站点限定（喜马拉雅等四个平台） =====
+// 浏览器有跨域限制，经公共 CORS 中转抓取 Bing 结果页；多个中转依次尝试。
+const RELAYS = [
+  u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
+  u => 'https://corsproxy.io/?url=' + encodeURIComponent(u),
+  u => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u),
+];
+async function fetchTextRelay(url){
+  for(const mk of RELAYS){
+    try{
+      const r = await fetch(mk(url), {signal: AbortSignal.timeout(20000)});
+      if(r.ok){
+        const t = await r.text();
+        if(t && t.length > 500) return t;
+      }
+    }catch(e){ /* 换下一个中转 */ }
+  }
+  throw new Error('所有中转都不可用');
+}
+function parseBing(page){
+  const out = [];
+  for(const block of page.split('<li class="b_algo').slice(1)){
+    const h2 = block.match(/<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+    if(!h2) continue;
+    const url = h2[1].replace(/&amp;/g, '&');
+    const title = stripTags(h2[2]);
+    const p = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+    const snippet = p ? stripTags(p[1]).slice(0,180) : '';
+    if(/^https?:/.test(url) && title) out.push({title, url, snippet});
+  }
+  return out;
+}
+async function searchPlatform(q, key, limit){
+  const name = PLATFORM_SITES[key];
+  const domain = PLATFORM_QUERY[key].replace('site:', '');
+  const term = ((q||'').trim() + ' 播客 节目 音频 电台 ' + PLATFORM_QUERY[key]).trim();
+  const url = 'https://www.bing.com/search?q=' + encodeURIComponent(term) + '&setlang=zh-cn&count=30';
+  // 通道 A：普通 CORS 中转抓 Bing 原始 HTML，按 b_algo 结构解析
+  try{
+    const page = await fetchTextRelay(url);
+    const items = parseBing(page).slice(0, limit);
+    if(items.length) return items.map(it => ({
+      title: it.title, url: it.url, snippet: it.snippet,
+      source: name, kind: 'podcast', site: name, platform: name,
+    }));
+  }catch(e){ /* 走通道 B */ }
+  // 通道 B：r.jina.ai（返回 Markdown，直接抽目标域名的链接）
+  try{
+    const r = await fetch('https://r.jina.ai/' + url, {signal: AbortSignal.timeout(25000)});
+    if(r.ok){
+      const md = await r.text();
+      const out = [];
+      const re = new RegExp('\\[([^\\]]{1,120})\\]\\((https?:\\/\\/[^)\\s]*' + domain.replace(/\./g, '\\.') + '[^)\\s]*)\\)', 'gi');
+      let m;
+      while((m = re.exec(md)) && out.length < limit){
+        const u = m[2].replace(/&amp;/g, '&');
+        if(!out.some(x => x.url === u)) out.push({
+          title: stripTags(m[1]) || name, url: u, snippet: '',
+          source: name, kind: 'podcast', site: name, platform: name,
+        });
+      }
+      if(out.length) return out;
+    }
+  }catch(e){ /* 两个通道都失败 */ }
+  throw new Error('中转不可用（可开系统代理后重试，或用 exe 版）');
+}
+
+// ===== 数据流探测（与 exe 同效果：✔可播放 / ✘无数据流） =====
+// 音频流：用 Audio 元素实测能否起播（媒体元素不受跨域限制）
+function probeAudio(url){
+  return new Promise(resolve => {
+    const a = new Audio();
+    let done = false;
+    const finish = v => { if(!done){ done = true; clearTimeout(timer); a.src=''; resolve(v); } };
+    const timer = setTimeout(() => finish('fail'), 9000);
+    a.addEventListener('canplay', () => finish('ok'), {once:true});
+    a.addEventListener('error',   () => finish('fail'), {once:true});
+    a.preload = 'auto'; a.src = url; a.load();
+  });
+}
+// RSS：先直连抓文本，失败再走中转；XML 开头即视为有效
+async function probeRss(url){
+  const targets = [url, ...RELAYS.map(mk => mk(url))];
+  for(const u of targets){
+    try{
+      const r = await fetch(u, {signal: AbortSignal.timeout(12000)});
+      if(!r.ok) continue;
+      const head = (await r.text()).slice(0, 600);
+      if(/<rss|<feed|<\?xml/i.test(head)) return 'ok';
+      return 'fail';
+    }catch(e){ /* 下一个 */ }
+  }
+  return 'unknown'; // 探测不了：标「未探测」
+}
+
+// 状态文字按内容着色（与 exe v1771 一致）：完成=绿，出错=红，搜索/探测中=蓝，就绪=灰
+function setUiStatus(text){
+  const el = $('uiStatus');
+  el.textContent = text;
+  el.classList.remove('ok','busy','bad');
+  if(/完成/.test(text)) el.classList.add('ok');
+  else if(/出错|失败|超时/.test(text)) el.classList.add('bad');
+  else if(/搜索中|探测中/.test(text)) el.classList.add('busy');
+}
+
+// ===== 主流程：与 exe crawl() 相同的顺序 —— 多关键词 → 各来源 → 去重 → 探测 =====
+async function doSearch(){
+  if(running) return;
+  const kws = $('keywords').value.split('\n').map(s => s.trim()).filter(Boolean);
+  if(!kws.length){ $('msg').textContent = '请先输入关键词（每行一个）。'; return; }
+  const mode = $('mode').value;
+  const limit = Math.min(Math.max(parseInt($('limit').value, 10) || 99, 1), 200);
+  const doProbe = $('probe').checked;
+
+  running = true;
+  $('go').disabled = true;
+  setUiStatus('状态：搜索中…');
+  $('err').style.display = 'none';
+  $('list').innerHTML = '';
+  $('logBox').textContent = '';
+  $('msg').textContent = '搜索中…（日志见左框）';
+
+  try{
+    let items = [];
+    for(const kw of kws){
+      log('[*] 关键词: ' + kw);
+      const want = (mode === 'all');
+      const jobs = [];
+      if(mode === 'radio' || want) jobs.push(['radio', () => searchRadio(kw, limit)]);
+      if(mode === 'podcast' || want) jobs.push(['podcast', () => searchItunes(kw, limit, '')]);
+      if(mode === 'podbean' || want) jobs.push(['podbean', () => searchItunes(kw, limit, FEED_SITES.podbean)]);
+      if(mode === 'anchor' || want) jobs.push(['anchor', () => searchItunes(kw, limit, FEED_SITES.anchor)]);
+      for(const key of Object.keys(PLATFORM_SITES)){
+        if(mode === key || want) jobs.push([key, () => searchPlatform(kw, key, Math.min(limit, 20))]);
+      }
+      for(const [key, fn] of jobs){
+        let got = [];
+        try{ got = (await fn()) || []; }
+        catch(e){ log('    [!] ' + key + ' 搜索失败: ' + String(e.message || e).slice(0, 80)); }
+        log('    ' + (SRC_INFO[key] ? SRC_INFO[key].split('——')[0].trim() : key) + ': ' + got.length + ' 条');
+        items = items.concat(got);
+      }
+    }
+    // 去重（同 exe：按链接）
+    const seen = new Set();
+    items = items.filter(it => {
+      if(!it.url || seen.has(it.url)) return false;
+      seen.add(it.url); return true;
+    });
+    log('[去重后] 共 ' + items.length + ' 条');
+
+    // 数据流探测
+    if(doProbe && items.length){
+      let i = 0;
+      for(const it of items){
+        i++;
+        setUiStatus('状态：探测中 ' + i + '/' + items.length + '…');
+        it.probe = (it.kind === 'radio') ? await probeAudio(it.url) : await probeRss(it.url);
+      }
+    }
+    log('[完成] 共 ' + items.length + ' 条结果，可点「下载全部结果」保存到本地');
+
+    $('msg').textContent = '完成！共 ' + items.length + ' 条结果。';
+    setUiStatus('状态：完成，共 ' + items.length + ' 条结果');
+    lastResults = items;
+    $('dl').disabled = false;
+    render(items);
+  }catch(e){
+    $('err').style.display = 'block';
+    $('err').textContent = '出错：' + (e.message || e);
+    $('msg').textContent = '';
+  }finally{
+    running = false;
+    $('go').disabled = false;
+    setUiStatus('状态：就绪');
+  }
+}
+
+// ===== 结果渲染：网站名/类型/元信息/探测状态，与 exe 报告一致 =====
+function render(items){
+  const box = $('list');
+  box.innerHTML = '';
+  if(!items || !items.length){ box.innerHTML = '<div class="empty">没有找到结果，换个关键词试试。</div>'; return; }
+  items.forEach(it => {
+    const div = document.createElement('div');
+    div.className = 'item';
+    const tags = [];
+    if(it.site) tags.push(esc(it.site));
+    if(it.kind) tags.push(esc(it.kind === 'radio' ? '网络电台' : '播客'));
+    if(it.country) tags.push('国家:' + esc(it.country));
+    if(it.codec) tags.push('格式:' + esc(it.codec));
+    if(it.author) tags.push('作者:' + esc(it.author));
+    if(it.platform) tags.push('平台:' + esc(it.platform));
+    if(it.feed) tags.push('<a href="'+esc(it.feed)+'" target="_blank" rel="noopener" style="color:var(--brand)">RSS订阅</a>');
+    if(it.probe === 'ok') tags.push('<span style="color:var(--ok)">✔可播放</span>');
+    else if(it.probe === 'fail') tags.push('<span style="color:#e5484d">✘无数据流</span>');
+    else if(it.probe === 'unknown') tags.push('<span style="color:var(--sub)">未探测</span>');
+    const meta = tags.map(x => '<span class="tag">'+x+'</span>').join('');
+    const isRadio = it.kind === 'radio';
+    const playBtn = isRadio
+      ? '<button class="play" data-url="'+esc(it.url)+'">▶ 播放</button>'
+      : (it.feed ? '<a class="play" href="'+esc(it.feed)+'" target="_blank" rel="noopener">打开RSS</a>' : '');
+    div.innerHTML =
+      '<div class="row"><div style="flex:1">' +
+        '<div><a class="title" href="'+esc(it.url)+'" target="_blank" rel="noopener">'+esc(it.title)+'</a></div>' +
+        '<div class="meta">'+meta+'</div>' +
+        (it.snippet ? '<div class="snippet">'+esc(it.snippet)+'</div>' : '') +
+      '</div>' + (playBtn ? '<div style="flex:none">'+playBtn+'</div>' : '') + '</div>' +
+      (isRadio ? '<audio style="display:none" controls></audio>' : '');
+    const btn = div.querySelector('button.play');
+    if(btn) btn.onclick = function(){
+      const au = div.querySelector('audio');
+      au.style.display = 'block';
+      au.src = this.dataset.url;
+      au.play().catch(()=>{});
+    };
+    box.appendChild(div);
+  });
+}
+
+// ===== 下载全部结果：只有一类结果时直接下单个汇总文件，两类都有或条数多自动打 zip =====
+// zip 里为 汇总-电台.txt / 汇总-播客.txt / 电台.txt / 播客.txt（与 exe「搜索结果」同格式）
+// 纯浏览器生成：Blob + 手写 ZIP（store 模式），不依赖任何外部库和本地文件
+let lastResults = [];
+const ZIP_LIMIT = 30; // 超过这个条数打 zip 包
+
+// 汇总-电台.txt / 汇总-播客.txt 内容（与 exe 同格式）：官网用 "------ 官网名 ------" 分隔，
+// 每行 名称,链接。分组按「播放地址」的官网（电台=流地址；播客=RSS），不是按来源标签
+const SITE_NAMES_JS = {
+  'ximalaya.com':'喜马拉雅','xima.tv':'喜马拉雅','xiaoyuzhoufm.com':'小宇宙播客',
+  'qingting.fm':'蜻蜓FM','lizhi.fm':'荔枝FM','lizhi.com':'荔枝FM',
+  'podbean.com':'Podbean','anchor.fm':'Anchor.fm','podcasts.apple.com':'Apple Podcasts',
+  'itunes.apple.com':'Apple Podcasts','radio-browser.info':'Radio Browser 电台库',
+  'bilibili.com':'哔哩哔哩','youtube.com':'YouTube','youtu.be':'YouTube',
+  'soundcloud.com':'SoundCloud','spotify.com':'Spotify','zhihu.com':'知乎专栏',
+  'csdn.net':'CSDN 博客','cnblogs.com':'博客园','juejin.cn':'掘金',
+  'medium.com':'Medium','51cto.com':'51CTO 博客','jianshu.com':'简书'
+};
+function playUrl(it){ return (it.kind === 'podcast' && it.feed) ? it.feed : it.url; }
+function siteOf(url){
+  try{
+    let h = new URL(url).hostname.toLowerCase().replace(/^\./,'');
+    h = h.replace(/^(www|m|www2|en)\./,'');
+    if(!h) return '其他网站';
+    for(const d in SITE_NAMES_JS){
+      if(h === d || h.endsWith('.' + d)) return SITE_NAMES_JS[d];
+    }
+    const p = h.split('.');
+    return p.length >= 2 ? p.slice(-2).join('.') : h;
+  }catch(e){ return '其他网站'; }
+}
+function playSite(it){ return siteOf(playUrl(it)); }
+
+// summaryTxt(items, kind)：某类结果的汇总文本，带文件头（与 exe 汇总-电台.txt / 汇总-播客.txt 一致）
+function summaryTxt(items, kind){
+  const list = items.filter(it => (it.kind === 'podcast' ? 'podcast' : 'radio') === kind);
+  if(!list.length) return '';
+  const kindName = kind === 'radio' ? '电台' : '播客';
+  const groups = {};
+  for(const it of list){
+    const site = playSite(it);
+    (groups[site] = groups[site] || []).push(it);
+  }
+  const sep = '='.repeat(64);
+  const parts = [sep, '全网搜索汇总 · ' + kindName, '共 ' + list.length + ' 条，来自 ' + Object.keys(groups).length + ' 个网站 ｜ 每行格式：名称,链接（可直接复制）', sep, ''];
+  for(const site of Object.keys(groups)){
+    parts.push('------ ' + site + ' ------');
+    parts.push('');
+    for(const it of groups[site]) parts.push((it.title || '未命名').replace(/[,\r\n]+/g, ' ') + ',' + playUrl(it));
+    parts.push('');
+  }
+  return parts.join('\r\n');
+}
+
+// CRC32 查表（ZIP 必需）
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for(let n = 0; n < 256; n++){
+    let c = n;
+    for(let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(u8){
+  let c = 0xFFFFFFFF;
+  for(let i = 0; i < u8.length; i++) c = CRC_TABLE[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+// makeZip 打包文件列表为 ZIP Blob（store 不压缩，UTF-8 文件名标志）
+function makeZip(files){
+  const enc = new TextEncoder();
+  const u16 = v => new Uint8Array([v & 255, (v >>> 8) & 255]);
+  const u32 = v => new Uint8Array([v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255]);
+  const now = new Date();
+  const dTime = u16(((now.getHours() & 31) << 11) | ((now.getMinutes() & 63) << 5) | ((now.getSeconds() >> 1) & 31));
+  const dDate = u16((((now.getFullYear() - 1980) & 127) << 9) | (((now.getMonth() + 1) & 15) << 5) | (now.getDate() & 31));
+  const locals = [], centrals = [];
+  let offset = 0;
+  for(const f of files){
+    const nameB = enc.encode(f.name);
+    const data = enc.encode(f.text);
+    const crc = crc32(data);
+    const h = new Uint8Array(30 + nameB.length);
+    h.set(u32(0x04034b50), 0); h.set(u16(20), 4); h.set(u16(0x0800), 6); h.set(u16(0), 8);
+    h.set(dTime, 10); h.set(dDate, 12);
+    h.set(u32(crc), 14); h.set(u32(data.length), 18); h.set(u32(data.length), 22);
+    h.set(u16(nameB.length), 26); h.set(u16(0), 28); h.set(nameB, 30);
+    locals.push(h, data);
+    const c = new Uint8Array(46 + nameB.length);
+    c.set(u32(0x02014b50), 0); c.set(u16(20), 4); c.set(u16(20), 6); c.set(u16(0x0800), 8); c.set(u16(0), 10);
+    c.set(dTime, 12); c.set(dDate, 14);
+    c.set(u32(crc), 16); c.set(u32(data.length), 20); c.set(u32(data.length), 24);
+    c.set(u16(nameB.length), 28); c.set(u16(0), 30); c.set(u16(0), 32); c.set(u16(0), 34); c.set(u16(0), 36);
+    c.set(u32(0), 38); c.set(u32(offset), 42); c.set(nameB, 46);
+    centrals.push(c);
+    offset += h.length + data.length;
+  }
+  const cdStart = offset;
+  let cdLen = 0;
+  for(const c of centrals) cdLen += c.length;
+  const eo = new Uint8Array(22);
+  eo.set(u32(0x06054b50), 0); eo.set(u16(0), 4); eo.set(u16(0), 6);
+  eo.set(u16(files.length), 8); eo.set(u16(files.length), 10);
+  eo.set(u32(cdLen), 12); eo.set(u32(cdStart), 16); eo.set(u16(0), 20);
+  return new Blob(locals.concat(centrals, [eo]), {type: 'application/zip'});
+}
+
+function saveBlob(blob, name){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+// 电台.txt / 播客.txt：单文件按官网分组（与 exe「搜索结果」同格式，条目之间空一行）
+// 分组按「播放地址」的官网，不是按来源标签
+function buildKindTxt(items, kind){
+  const list = items.filter(it => it.kind === kind);
+  if(!list.length) return '';
+  const kindName = kind === 'radio' ? '网络电台' : '播客';
+  const groups = {};
+  for(const it of list){
+    const s = playSite(it);
+    (groups[s] = groups[s] || []).push(it);
+  }
+  const lines = ['================================================================',
+    '【' + kindName + '】共 ' + list.length + ' 条（按官网分组）',
+    '================================================================', ''];
+  let n = 0;
+  for(const s of Object.keys(groups)){
+    lines.push('------ ' + s + ' ------', '');
+    for(const it of groups[s]){
+      n++;
+      const play = (kind === 'podcast' && it.feed) ? it.feed : it.url;
+      lines.push('[' + n + '] ' + (it.title || '(无标题)'));
+      lines.push('播放地址: ' + play);
+      if(kind === 'podcast' && it.feed && it.feed !== it.url) lines.push('RSS: ' + it.feed);
+      lines.push('页面链接: ' + (it.url || ''));
+      lines.push('来源: ' + (it.source || ''));
+      const probe = ({ok:'✔可播放', fail:'✘无数据流'})[it.probe || ''] || '未探测';
+      lines.push('探测: ' + probe);
+      if(it.snippet) lines.push('简介: ' + String(it.snippet).replace(/\s+/g,' ').slice(0,200));
+      lines.push('');
+    }
+    lines.push('');
+  }
+  return lines.join('\r\n');
+}
+
+$('dl').onclick = () => {
+  if(!lastResults.length){ alert('还没有搜索结果，先点「开始搜索」。'); return; }
+  const rs = summaryTxt(lastResults, 'radio');
+  const ps = summaryTxt(lastResults, 'podcast');
+  // 只有一类结果且条数不多：直接下对应的汇总单文件
+  if(lastResults.length <= ZIP_LIMIT && !(rs && ps)){
+    if(rs){
+      saveBlob(new Blob([rs], {type: 'text/plain;charset=utf-8'}), '汇总-电台.txt');
+      log('[下载] 汇总-电台.txt（单文件，' + lastResults.length + ' 条）');
+    }else{
+      saveBlob(new Blob([ps], {type: 'text/plain;charset=utf-8'}), '汇总-播客.txt');
+      log('[下载] 汇总-播客.txt（单文件，' + lastResults.length + ' 条）');
+    }
+  }else{
+    // 两类都有或条数多：打 zip，汇总按电台/播客拆成两个文件（与 exe「搜索结果」同结构）
+    const files = [];
+    if(rs) files.push({name: '汇总-电台.txt', text: rs});
+    if(ps) files.push({name: '汇总-播客.txt', text: ps});
+    const rt = buildKindTxt(lastResults, 'radio');
+    const pt = buildKindTxt(lastResults, 'podcast');
+    if(rt) files.push({name: '电台.txt', text: rt});
+    if(pt) files.push({name: '播客.txt', text: pt});
+    saveBlob(makeZip(files), '搜索结果.zip');
+    log('[下载] 搜索结果.zip（' + files.length + ' 个文件，共 ' + lastResults.length + ' 条，汇总与清单均按官网分组）');
+  }
+};
+
+// ===== 初始化 =====
+(function init(){
+  const sel = $('mode');
+  MODES.forEach(m => {
+    const o = document.createElement('option');
+    o.value = m.value; o.textContent = m.label;
+    sel.appendChild(o);
+  });
+  sel.onchange = () => { $('srcBox').textContent = SRC_INFO[sel.value] || ''; };
+  $('srcBox').textContent = SRC_INFO[sel.value] || '';
+  $('go').onclick = doSearch;
+  $('clear').onclick = () => { $('logBox').textContent = '（已清空。点「开始搜索」后，这里显示运行日志）'; };
+})();
+</script>
+</body>
+</html>

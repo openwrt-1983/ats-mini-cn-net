@@ -1,0 +1,3 @@
+WebDAV folders hosted on services that omit the trailing slash from collection hrefs (Nutstore/坚果云 returns `/dav/mp3/内嵌歌词` without the slash) are recognised again: an entry is treated as a folder when its `resourcetype` contains `D:collection`, not only when the href ends with `/`. Such folders used to be mistaken for files and silently dropped by the audio-extension filter, which made sub-folders and their contents disappear from the browser.
+
+`.flac` files are now listed alongside the other audio formats, and the PROPFIND request asks explicitly for `resourcetype` and `getcontentlength` instead of sending an empty body (allprop), which keeps the response small and identical across servers.

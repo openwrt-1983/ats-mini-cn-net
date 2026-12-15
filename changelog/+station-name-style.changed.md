@@ -1,0 +1,1 @@
+Show the station name in the same 24 px font and position as the zoomed menu item, without a frame, so it reads as one block with the enlarged display. The sidebar box now starts at the left screen edge and is 10 px wider.

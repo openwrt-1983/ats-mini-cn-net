@@ -1,0 +1,1 @@
+The network TV sidebar now changes the actual volume on every encoder step in edit mode; previously the number moved but the sound only caught up after leaving the edit or switching channels. Panel brightness already updated live and is unchanged. Settings are still saved to flash once when you leave the edit.

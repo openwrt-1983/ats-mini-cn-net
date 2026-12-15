@@ -1,0 +1,1 @@
+Fixed the network TV group list being highlighted while it was only shown as a preview on the 网络播放 home screen. The cursor now has to be pressed to enter the list before any group row is highlighted, matching the radio and podcast previews.

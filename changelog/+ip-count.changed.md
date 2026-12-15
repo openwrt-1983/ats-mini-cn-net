@@ -1,0 +1,1 @@
+The long-press network panel now shows the current domestic IP whitelist entry count next to the network switch instead of the "tap to toggle" hint, so the list size is visible without leaving the player.

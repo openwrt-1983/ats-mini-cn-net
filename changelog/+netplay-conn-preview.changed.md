@@ -1,0 +1,3 @@
+On the 网络播放 desktop, the Samba / WebDAV / Subsonic rows now preview their connection list on the right, like the 网络收音机 group list: as the knob lands on one of the three rows, every saved connection for that protocol is listed with a `>` in front of the active one. Rotating the knob no longer shows a fixed server / share / user page there. The list is drawn in the same framed pane as the podcast / station lists, and green is now reserved for a list entry that is actually playing — a stopped player no longer leaves the active connection green.
+
+Clicking one of the three rows always opens that list first — even when only a single connection is saved — and a second click on a connection connects to it and opens its contents; a long press still goes back.

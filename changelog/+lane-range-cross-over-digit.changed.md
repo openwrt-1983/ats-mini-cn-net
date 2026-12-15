@@ -1,0 +1,1 @@
+When the WebDAV source ignores Range requests, the playback strip now draws the red "no byte ranges" cross directly over the lane-count digit `2` instead of next to it. The cross no longer reserves extra width, so the play icon and status text stay in the same position. Stream and direct streams use the same drawing code.

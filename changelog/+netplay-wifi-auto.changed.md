@@ -1,0 +1,1 @@
+Picking 网络播放 now powers Wi-Fi up by itself and stores the Wi-Fi setting as 连接 (station only, no hotspot), instead of leaving Wi-Fi off or falling back to AP+连接; the Settings entry therefore reads 连接 after the first visit. Returning to the receiver keeps the existing hand-over: the stream stops, the SI4732 is powered and re-tuned from the radio profile.

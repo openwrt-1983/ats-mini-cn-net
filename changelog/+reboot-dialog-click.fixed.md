@@ -1,0 +1,1 @@
+The 软重启 confirmation dialog now reacts to a normal click. Its handler treated only a 0.5–2 s press as "clicked", so a quick tap on 取消 or 确定 did nothing and the dialog just timed out after five seconds. Holding the knob while the dialog is open no longer opens the settings sheet on top of it.

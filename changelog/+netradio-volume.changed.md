@@ -1,0 +1,1 @@
+The 网络播放 volume now defaults to 30 (≈ -30 dB) on a receiver that has no stored value, instead of the full level, and the `/netradio` web page takes the volume as a plain number field instead of a slider. The same page gained a 屏幕亮度 field for the network screens' own brightness (0 = follow the radio's), stored as `bri,N` in `/netradio.cfg` and exported as `netradio.brightness`.

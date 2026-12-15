@@ -1,0 +1,1 @@
+Opening a podcast subscription no longer fails with the misleading "check network" message when the internal memory is busy playing audio. Episode lists are now parsed while the feed is being received, using a small reusable buffer instead of one 3 MB contiguous PSRAM block that often could not be allocated.

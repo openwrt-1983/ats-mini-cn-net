@@ -1,0 +1,1 @@
+R667: Renamed the debug page section heading from "CPU 频率锁定" to "CPU 频率设置" (worktree shows "CPU 频率设置（仅网络播放）"). The section covers custom thresholds as well as fixed 80/160/240 MHz locks, so "设置" is more accurate than "锁定". Text only — no change to CPU behaviour, thresholds, persistence in netradio.cfg, or the backup format.

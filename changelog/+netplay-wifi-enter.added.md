@@ -1,0 +1,1 @@
+Entering 网络播放 from the radio menu opens the desktop straight away when Wi-Fi is already switched on. Only when Wi-Fi has to be raised first does a centred "正在打开WiFi连接……" prompt appear: the desktop opens as soon as the link is up, or after five seconds at most (it then shows the usual no-Wi-Fi hint if the link never came up).

@@ -1,0 +1,3 @@
+WebDAV requests (PROPFIND listing, range reads and stream playback) now send `User-Agent: Zotero/6.0.30`. Servers that authorize by client type — CSTCloud 数据胶囊 returns 403 `Client type mismatch` to browser user agents — accept this one, so those drives can be browsed and played. Standard WebDAV servers (坚果云, Alist, 群晖) ignore the header. The audio library gained `setHttpUserAgent()` for this; other sources (radio, podcasts, Subsonic) keep the default user agent.
+
+Note: CSTCloud still ignores `Range` (answers 200 with the whole file), so seeking/resume inside a large file does not work there; playback starts from the beginning.

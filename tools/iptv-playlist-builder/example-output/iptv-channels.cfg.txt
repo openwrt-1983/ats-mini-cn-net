@@ -1,0 +1,12 @@
+# 由 iptv-playlist-builder 生成
+# 每行: key|频道名|源URL
+# key 只允许 A-Za-z0-9_+-，否则路由器会返回“非法频道 key”
+#
+cctv1|cctv1|http://example.com/cctv1.m3u8
+cctv2|cctv2|http://example.com/cctv2.m3u8
+cctv4|央视四套|http://example.com/cctv4.m3u8
+test_dot|test.dot|http://example.com/dot.m3u8
+zh|中文频道|http://example.com/zh.m3u8
+cctv1_2|cctv1|http://example.com/duplicate.m3u8
+IPV6|山东有线IPV6|http://[2001:db8::100a]:6410/test/index.m3u8
+cctv5_2|老地址|

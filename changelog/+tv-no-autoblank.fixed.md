@@ -1,0 +1,1 @@
+Network TV playback no longer blanks the screen automatically. The screen-off countdown is paused while a TV channel is playing, and restarts from the moment you leave TV playback, so the screen stays on for live video. The manual Screen-off action in the player sidebar still works, and screen-off during radio/podcast playback is unchanged.

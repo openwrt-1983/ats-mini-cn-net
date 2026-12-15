@@ -1,0 +1,1 @@
+In 网络播放, holding the knob shows a centred "←返回" prompt after 0.3 s (releasing between 0.3 s and 1 s goes one navigation step back); at 1 s the prompt turns into "设置", and holding to 1.5 s opens the 设置 sheet while the knob is still down. The hold sheet is now called 设置 everywhere (box header, 关闭设置, 使用说明 sheet and docs) instead of 菜单 / 播放菜单.

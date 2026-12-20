@@ -1,0 +1,30 @@
+#!/bin/sh /etc/rc.common
+# ============================================================================
+# ATS-Mini 网络电视推流 —— OpenWrt procd 服务
+# 安装到 /etc/init.d/ats-mini-iptv 后：
+#   /etc/init.d/ats-mini-iptv enable   # 开机自启
+#   /etc/init.d/ats-mini-iptv start    # 立即启动
+#   /etc/init.d/ats-mini-iptv status   # 看状态
+# ============================================================================
+
+START=95
+STOP=10
+USE_PROCD=1
+
+PROG=/opt/ats-mini-iptv/iptv-channels.sh
+
+start_service() {
+  [ -x "$PROG" ] || { echo "缺少 $PROG" >&2; return 1; }
+  procd_open_instance "ats-mini-iptv"
+  procd_set_param command /bin/sh "$PROG"
+  procd_set_param env PORT=8080        # 所有频道共用这一个端口；要改就改这里（板子 /nettv URL 同步改）
+  procd_set_param respawn 3600 5 5     # 崩了 5 秒后重来，最多 5 次
+  procd_set_param stdout 1
+  procd_set_param stderr 1
+  procd_set_param file /opt/ats-mini-iptv/iptv-channels.cfg
+  procd_close_instance
+}
+
+service_triggers() {
+  procd_add_reload_trigger "ats-mini-iptv"
+}

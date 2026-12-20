@@ -1,0 +1,15 @@
+[project]
+name = "ats-mini"
+version = "0.00"
+requires-python = ">=3.12"
+
+dependencies = [
+  "prek",
+  "sphinx",
+  "furo",
+  "myst_parser",
+  "sphinx-autobuild",
+]
+
+[tool.uv]
+required-version = ">=0.6.8"
